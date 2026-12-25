@@ -262,8 +262,8 @@ class MainActivity : Activity() {
 
     private fun about() {
         AlertDialog.Builder(this).setTitle("墨棋 · InkGo")
-            .setMessage("純離線對弈。數子法，白貼 7.5 目。死子為估算，可在算地時修正。\n\nGNU Go 3.8 © Free Software Foundation, Inc. 以獨立程序執行，依 GPLv3 或更新版本提供，不附任何擔保。原始碼及建置腳本已放在 APK 的 assets 目錄。")
-            .setNeutralButton("GNU Go 授權") { _, _ ->
+            .setMessage("純離線對弈。數子法，白貼 7.5 目。死子為估算，可在算地時修正。\n\n墨棋 © 2026 q0821，依 GPL 第 3 版授權，不附任何擔保。原始碼：github.com/q0821/inkgo\n\nGNU Go 3.8 © Free Software Foundation, Inc. 以獨立程序執行，依 GPLv3 或更新版本提供。引擎原始碼及建置腳本已放在 APK 的 assets 目錄。")
+            .setNeutralButton("GPL 授權") { _, _ ->
                 val license = assets.open("GNU-Go-COPYING.txt").bufferedReader().use { it.readText() }
                 AlertDialog.Builder(this).setMessage(license).setPositiveButton("關閉", null).show()
             }.setPositiveButton("關閉", null).show()

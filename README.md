@@ -2,13 +2,19 @@
 
 為電子紙閱讀器設計的原生 Android 圍棋 App。黑白棋盤搭配高對比文字，不用動畫。對弈、算地和覆盤都在裝置上完成，無須登入，也不要求網路權限。
 
+## momoBOOK 實機截圖
+
+| 九路對弈 · GNU Go | 算地 · 黑白領地 | 覆盤 · 回看第 38 手 |
+| :---: | :---: | :---: |
+| [![九路對弈，白棋剛下在 E3](screenshots/middle.png)](screenshots/middle.png) | [![實心方塊標黑地，空心方塊標白地](screenshots/territory.png)](screenshots/territory.png) | [![覆盤第 38 手，可逐手回看與匯出棋譜](screenshots/review.png)](screenshots/review.png) |
+
 ## 安裝
 
-1. 用有儲存庫存取權的 GitHub 帳號開啟 [最新版本](https://github.com/q0821/inkgo/releases/latest)。
+1. 開啟 [GitHub Releases 最新版本](https://github.com/q0821/inkgo/releases/latest)。
 2. 在 **Assets** 下載 `.apk`，不要選 `Source code`。目前提供 Android 8.0 以上的 ARM64（`arm64-v8a`）版本，已在彩色 momoBOOK 實機測試。
 3. 在閱讀器開啟 APK。若系統提示，允許該檔案管理器安裝未知應用程式，安裝後可關閉這項權限。
 
-v1.1.0 使用測試簽章。更新時請直接覆蓋安裝；若提示簽章不符，先匯出重要棋譜。**移除 App 會刪除本機棋局。**
+**從 v1.1.0 更新：** v1.1.1 起使用正式簽章，無法直接覆蓋舊的 Debug 版。若要保留可繼續下的舊棋局，請先留在舊版。若決定換版，先逐局匯出重要 SGF，確認檔案已存到 App 以外的位置，再移除舊版、安裝新版。移除 App 會刪除本機棋局，墨棋目前不能匯入 SGF 還原進度。後續使用相同正式簽章的新版可以直接更新。
 
 ## 開始對弈
 
@@ -46,6 +52,22 @@ v1.1.0 使用測試簽章。更新時請直接覆蓋安裝；若提示簽章不�
 
 APK 位於 `app/build/outputs/apk/debug/app-debug.apk`。首次建置需要連網下載 Gradle、相依套件和 GNU Go 原始碼；安裝後對弈不需要網路。
 
-## GNU Go
+### 建置正式版
+
+執行 `./gradlew :app:assembleRelease :app:testReleaseUnitTest`，再用 Android SDK 的 `apksigner` 和自己的金鑰簽署 `app/build/outputs/apk/release/app-release-unsigned.apk`。自行簽署的 APK 不能覆蓋官方版。
+
+驗證下載的 APK 時，可執行 `apksigner verify --print-certs 檔名.apk`。自 v1.1.1 起，官方**簽署憑證**的 SHA-256 指紋為：
+
+```text
+a06f200d76955d71f081505c3d4fc0ca8a217896a1c79907e452d79ac58f232d
+```
+
+這是簽署者憑證的指紋，不是每版不同的 APK 檔案雜湊。
+
+## 授權
+
+墨棋 © 2026 q0821，採用 [GNU General Public License 第 3 版](LICENSE)（`GPL-3.0-only`），不附任何擔保。各正式版的對應原始碼可在同版號的 [GitHub Releases](https://github.com/q0821/inkgo/releases) 下載。
+
+### GNU Go
 
 [GNU Go](https://www.gnu.org/software/gnugo/) 是獨立執行的 GPL 圍棋引擎，墨棋透過 GTP 與它溝通。[建置腳本](engine/build.sh) 會驗證原始碼的 SHA-256，再交叉編譯為 ARM64。APK 的 `assets/` 內附引擎原始碼、建置腳本與授權條款 `GNU-Go-COPYING.txt`。
