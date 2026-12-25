@@ -136,10 +136,7 @@ class MainActivity : Activity() {
         val stage = match.stage
         val score = if (stage == Stage.PLAY) null else game.score(match.dead)
         val turns = game.moves.size
-        ui.sizeMenu.text = "${game.size} 路"
-        ui.sizeMenu.contentDescription = "棋盤，${game.size} 路"
-        ui.rivalMenu.text = match.rival.title
-        ui.rivalMenu.contentDescription = "對手與難度，${match.rival.title}"
+        ui.header(game.size, match.rival, review = false)
         ui.rivalMenu.isEnabled = !thinking && stage == Stage.PLAY
         ui.sizeMenu.isEnabled = !thinking
         ui.library.isEnabled = !thinking && !match.computerTurn
@@ -194,7 +191,6 @@ class MainActivity : Activity() {
         replay = record.restore().game
         ui.sizeMenu.isEnabled = false
         ui.rivalMenu.isEnabled = false
-        ui.library.text = "返回"
         ui.library.setOnClickListener { closeReview() }
         seek(0)
     }
@@ -205,10 +201,7 @@ class MainActivity : Activity() {
         val cursor = (board.moves.size + change).coerceIn(0, record.moves.size)
         while (board.moves.size > cursor) board.undo()
         while (board.moves.size < cursor) check(board.play(record.moves[board.moves.size]))
-        ui.sizeMenu.text = "${board.size} 路"
-        ui.rivalMenu.text = record.rival.title
-        ui.rivalMenu.contentDescription = "覆盤對手，${record.rival.title}"
-        ui.sizeMenu.contentDescription = "覆盤棋盤，${board.size} 路"
+        ui.header(board.size, record.rival, review = true)
         ui.stats(board, null, "$cursor / ${record.moves.size} 手")
         ui.board.render(board, null, emptySet(), false)
         val last = board.moves.lastOrNull()?.let { (if (board.turn == 2) "黑" else "白") + " ${coordinate(it, board.size)}" }
@@ -222,7 +215,6 @@ class MainActivity : Activity() {
     private fun closeReview() {
         review = null
         replay = null
-        ui.library.text = "棋譜"
         ui.library.setOnClickListener { library() }
         draw()
     }

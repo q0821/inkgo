@@ -21,7 +21,10 @@ class BoardView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val line = (0.8f * density).roundToInt().coerceAtLeast(1).toFloat()
-    private val grid = Paint().apply { color = Color.BLACK }
+    private val grid = Paint().apply { color = Color.BLACK; strokeWidth = line }
+    private val edge = Paint(grid).apply { strokeWidth = line + 1f }
+    private val border = FloatArray(16)
+    private var lines = FloatArray(0)
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var leftEdge = 0f
@@ -41,7 +44,6 @@ class BoardView(context: Context) : View(context) {
     private var confirmKey = KeyEvent.KEYCODE_UNKNOWN
 
     init {
-        setBackgroundColor(Color.WHITE)
         isFocusable = true
         setDefaultFocusHighlightEnabled(false)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -53,6 +55,7 @@ class BoardView(context: Context) : View(context) {
             clearVirtualFocus()
             hoveredPoint = NO_ID
             size = game.size
+            lines = FloatArray((size - 2) * 8)
             stones = IntArray(game.board.size)
             territory = IntArray(stones.size)
             this.dead = BooleanArray(stones.size)
@@ -95,7 +98,7 @@ class BoardView(context: Context) : View(context) {
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        placeGrid()
+        if (changed) placeGrid()
     }
 
     private fun placeGrid() {
@@ -104,7 +107,26 @@ class BoardView(context: Context) : View(context) {
         val side = min(w, h).coerceAtLeast(0)
         leftEdge = paddingLeft + (w - side) / 2f
         topEdge = paddingTop + (h - side) / 2f
-        step = if (size == 0) 0f else side.toFloat() / size
+        if (size == 0) return
+        step = side.toFloat() / size
+        val end = size - 1
+        val half = edge.strokeWidth / 2
+        for (i in 0..end) {
+            val coords = if (i == 0 || i == end) border else lines
+            val offset = when (i) {
+                0 -> 0
+                end -> 8
+                else -> (i - 1) * 8
+            }
+            coords[offset] = x(i)
+            coords[offset + 1] = y(0) - half
+            coords[offset + 2] = x(i)
+            coords[offset + 3] = y(end) + half
+            coords[offset + 4] = x(0) - half
+            coords[offset + 5] = y(i)
+            coords[offset + 6] = x(end) + half
+            coords[offset + 7] = y(i)
+        }
     }
 
     private fun x(column: Int) = leftEdge + (column + 0.5f) * step
@@ -119,13 +141,8 @@ class BoardView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         if (step <= 0f) return
-        val edge = line + 1f
-        val end = size - 1
-        for (i in 0..end) {
-            grid.strokeWidth = if (i == 0 || i == end) edge else line
-            canvas.drawLine(x(i), y(0) - edge / 2, x(i), y(end) + edge / 2, grid)
-            canvas.drawLine(x(0) - edge / 2, y(i), x(end) + edge / 2, y(i), grid)
-        }
+        canvas.drawLines(lines, grid)
+        canvas.drawLines(border, edge)
         val radius = step * 0.458f
         val outline = (step * 0.05f).coerceIn(1f, 2.5f * density)
         for (p in stones.indices) {
