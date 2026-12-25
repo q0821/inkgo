@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'io.github.q0821.inkgo'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.github.q0821.inkgo'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+
+    sourceSets.main {
+        jniLibs.srcDir layout.buildDirectory.dir('gnugo/jniLibs')
+        assets.srcDir layout.buildDirectory.dir('gnugo/assets')
+    }
+    packaging.jniLibs.useLegacyPackaging = true
+}
+
+def generateEngine = tasks.register('generateEngine', Exec) {
+    def script = rootProject.file('engine/build.sh')
+    inputs.file script
+    outputs.dir layout.buildDirectory.dir('gnugo/jniLibs')
+    outputs.dir layout.buildDirectory.dir('gnugo/assets')
+    environment 'ANDROID_HOME', android.sdkDirectory
+    commandLine 'bash', script
+}
+tasks.named('preBuild').configure { dependsOn generateEngine }
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

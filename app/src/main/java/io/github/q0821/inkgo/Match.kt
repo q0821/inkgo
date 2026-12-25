@@ -1,0 +1,116 @@
+package io.github.q0821.inkgo
+
+import kotlin.math.abs
+
+enum class Rival(val title: String, val detail: String) {
+    FIRST("初學", "練習連接與吃子"),
+    EASY("入門", "主動吃子與救子"),
+    TACTIC("進階", "攻擊與防守"),
+    GNU("GNU Go", "離線引擎"),
+    PAIR("雙人", "輪流落子")
+}
+
+enum class Stage { PLAY, COUNT, RESULT }
+
+fun coordinate(p: Int, size: Int): String = if (p < 0) "虛手" else
+    "ABCDEFGHJKLMNOPQRST"[p % size].toString() + (size - p / size)
+
+fun Score.result() = (if (black > white) "黑勝 " else "白勝 ") + "${abs(black - white)} 目"
+
+class Match(size: Int, var rival: Rival, val started: Long = System.currentTimeMillis()) {
+    val game = Game(size)
+    var stage = Stage.PLAY
+        private set
+    val dead = mutableSetOf<Int>()
+    val computerTurn get() = stage == Stage.PLAY && game.turn == 2 && rival != Rival.PAIR
+
+    fun play(point: Int): Boolean {
+        if (stage != Stage.PLAY || !game.play(point)) return false
+        if (game.ended) {
+            dead.addAll(game.estimateDead())
+            stage = Stage.RESULT
+        }
+        return true
+    }
+
+    fun count() {
+        if (stage == Stage.PLAY) dead.addAll(game.estimateDead())
+        stage = Stage.COUNT
+    }
+
+    fun mark(p: Int) {
+        if (stage != Stage.COUNT) return
+        val group = game.group(p)
+        if (p in dead) group.forEach { dead.remove(it) }
+        else group.forEach { dead.add(it) }
+    }
+
+    fun confirm() {
+        if (stage == Stage.COUNT) stage = Stage.RESULT
+    }
+
+    fun resume() {
+        if (game.ended) {
+            game.undo()
+            game.undo()
+        }
+        dead.clear()
+        stage = Stage.PLAY
+    }
+
+    fun undo() {
+        if (stage != Stage.PLAY) return
+        if (game.undo() && computerTurn) game.undo()
+    }
+
+    fun record() = Record(started, game.size, rival, game.moves.toList(), stage, dead.toSet())
+}
+
+// Only moves are persisted; ko, capture totals and turn are restored by legal replay.
+data class Record(val started: Long, val size: Int, val rival: Rival, val moves: List<Int>,
+                  val stage: Stage, val dead: Set<Int>) {
+    fun restore(): Match {
+        val match = Match(size, rival, started)
+        for (move in moves) require(match.play(move))
+        require(!match.game.ended || stage != Stage.PLAY)
+        if (stage != Stage.PLAY) {
+            match.count()
+            match.dead.clear()
+            match.dead.addAll(dead.filter { it in match.game.board.indices && match.game.board[it] != 0 })
+            if (stage == Stage.RESULT) match.confirm()
+        }
+        return match
+    }
+
+    fun encode() = listOf(started, size, rival.name, stage.name, moves.joinToString(","),
+        dead.joinToString(",")).joinToString("|")
+
+    fun sgf() = buildString {
+        append("(;GM[1]FF[4]CA[UTF-8]AP[InkGo:1]SZ[$size]RU[Chinese]KM[7.5]")
+        if (stage == Stage.RESULT) {
+            val score = restore().game.score(dead)
+            append(if (score.black > score.white) "RE[B+" else "RE[W+")
+            append(abs(score.black - score.white)).append(']')
+        }
+        fun point(p: Int) { append('a' + p % size).append('a' + p / size) }
+        moves.forEachIndexed { index, p ->
+            append(if (index % 2 == 0) ";B[" else ";W[")
+            if (p >= 0) point(p)
+            append(']')
+        }
+        if (dead.isNotEmpty()) {
+            append("MA")
+            for (p in dead.sorted()) { append('['); point(p); append(']') }
+        }
+        append(')')
+    }
+
+    companion object {
+        fun decode(text: String): Record {
+            val parts = text.split('|')
+            fun points(i: Int) = if (parts[i].isEmpty()) emptyList() else parts[i].split(',').map(String::toInt)
+            return Record(parts[0].toLong(), parts[1].toInt(), Rival.valueOf(parts[2]),
+                points(4), Stage.valueOf(parts[3]), points(5).toSet())
+        }
+    }
+}
