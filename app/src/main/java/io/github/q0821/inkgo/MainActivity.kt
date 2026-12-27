@@ -104,9 +104,10 @@ class MainActivity : Activity() {
         val record = match.record()
         worker.execute {
             // Only the main thread changes the live match. A cancelled analysis cannot play into a new game.
-            val next = if (record.rival == Rival.GNU) {
+            val level = record.rival.engineLevel
+            val next = if (level != null) {
                 try {
-                    gnu.move(record, cacheDir)
+                    gnu.move(record, cacheDir, level)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     return@execute

@@ -13,11 +13,11 @@ class GnuGo(libraryDir: String) {
 
     // Each turn has its own process so that undo/review cannot desynchronise the engine.
     // Output is redirected to a private file instead of a pipe: a long replay can fill a pipe.
-    fun move(record: Record, cache: File): Int {
+    fun move(record: Record, cache: File, level: Int): Int {
         val output = File.createTempFile("gtp", ".txt", cache)
         try {
             val child = ProcessBuilder(binary.path, "--mode", "gtp", "--chinese-rules",
-                "--never-resign", "--level", "10", "--cache-size", "8")
+                "--never-resign", "--level", level.toString(), "--cache-size", "8")
                 .redirectOutput(output).redirectError(ProcessBuilder.Redirect.to(File("/dev/null"))).start()
             process = child
             child.outputStream.bufferedWriter().use { input ->

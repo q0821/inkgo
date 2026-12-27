@@ -74,8 +74,7 @@ class Game(val size: Int) {
         }
 
         // Only the trial board changes. On success the last scan describes our new chain.
-        fun place(trial: IntArray, point: Int): Int {
-            val color = turn
+        fun place(trial: IntArray, point: Int, color: Int = turn, earlier: IntArray? = null): Int {
             trial[point] = color
             var taken = 0
             for (n in neighbors[point]) {
@@ -90,6 +89,7 @@ class Game(val size: Int) {
             // Positional superko: the hash is only a filter; compare the actual boards.
             val hash = trial.contentHashCode()
             if (positions.any { it.hash == hash && it.stones.contentEquals(trial) }) return -1
+            if (earlier != null && earlier.contentEquals(trial)) return -1
             return taken
         }
     }
@@ -206,10 +206,97 @@ class Game(val size: Int) {
         return dead
     }
 
+    // Search the strongest first moves, then all immediate captures and atari escapes.
+    // A quiet reply is represented by leaving the position unchanged.
+    private inner class TacticalSearch(private val scan: Scan) {
+        private val candidates = IntArray(12)
+        private val ranks = IntArray(candidates.size)
+        private val bonuses = IntArray(candidates.size)
+        private var count = 0
+        private val replies = IntArray(board.size)
+        private val capturePoints = IntArray(board.size)
+        private val seen = BooleanArray(board.size)
+        private val replyBoard = IntArray(board.size)
+        private val captureBoard = IntArray(board.size)
+
+        fun consider(point: Int, rank: Int, bonus: Int) {
+            if (rank <= 0) return
+            var index = count
+            while (index > 0 && rank > ranks[index - 1]) index--
+            if (index == candidates.size) return
+            for (i in minOf(count, candidates.lastIndex) downTo index + 1) {
+                candidates[i] = candidates[i - 1]
+                ranks[i] = ranks[i - 1]
+                bonuses[i] = bonuses[i - 1]
+            }
+            candidates[index] = point
+            ranks[index] = rank
+            bonuses[index] = bonus
+            if (count < candidates.size) count++
+        }
+
+        private fun ataris(stones: IntArray, points: IntArray, color: Int? = null): Int {
+            seen.fill(false)
+            var found = 0
+            for (p in stones.indices) {
+                val stone = stones[p]
+                if (stone == 0 || seen[p] || (color != null && stone != color)) continue
+                scan.fill(stones, p)
+                for (i in 0 until scan.count) seen[scan.points[i]] = true
+                if (scan.libertyCount != 1) continue
+                val liberty = scan.liberties[0]
+                if (seen[liberty]) continue
+                seen[liberty] = true
+                points[found++] = liberty
+            }
+            return found
+        }
+
+        private fun finalCapture(stones: IntArray, color: Int, earlier: IntArray?): Int {
+            var best = 0
+            val count = ataris(stones, capturePoints, 3 - color)
+            for (i in 0 until count) {
+                stones.copyInto(captureBoard)
+                best = maxOf(best, scan.place(captureBoard, capturePoints[i], color, earlier))
+            }
+            return best
+        }
+
+        fun choose(trial: IntArray): Int {
+            val color = turn
+            var best = PASS
+            var bestValue = Int.MIN_VALUE
+            for (i in 0 until count) {
+                val point = candidates[i]
+                board.copyInto(trial)
+                val taken = scan.place(trial, point)
+                var worst = taken + finalCapture(trial, color, null)
+                if (100 * worst + bonuses[i] <= bestValue) continue
+                val replyCount = ataris(trial, replies)
+                for (j in 0 until replyCount) {
+                    trial.copyInto(replyBoard)
+                    val lost = scan.place(replyBoard, replies[j], 3 - color)
+                    if (lost < 0) continue
+                    // Only the first simulated position can repeat: the final stone
+                    // is placed on a point that is empty in the immediate reply.
+                    worst = minOf(worst, taken - lost + finalCapture(replyBoard, color, trial))
+                    if (100 * worst + bonuses[i] <= bestValue) break
+                }
+                val value = 100 * worst + bonuses[i]
+                if (value > bestValue) {
+                    best = point
+                    bestValue = value
+                }
+            }
+            return best
+        }
+    }
+
     fun chooseMove(level: Int): Int {
         if (ended || (level == 0 && played.lastOrNull() == PASS)) return PASS
         val scan = Scan()
         val at = if (level == 0) null else chains(scan)
+        val search = if (level >= 2) TacticalSearch(scan) else null
         val adjacent = arrayOfNulls<Chain>(4)
         val trial = IntArray(board.size)
         var best = PASS
@@ -247,13 +334,15 @@ class Game(val size: Int) {
                 }
                 val line = if (size == 9) 2 else 3
                 val shape = 8 - abs(x - line) - abs(y - line) + minOf(scan.libertyCount, 4)
-                if (level == 1) {
+                if (search == null) {
                     shape + Random.nextInt(28) + 16 * taken + 8 * saved
                 } else {
-                    // A single-stone ko cannot be retaken immediately, unlike a snapback.
+                    // Order candidates by the one-move heuristic; score actual losses in the search.
                     val lost = if (selfAtari && (scan.count > 1 || taken > 1)) scan.count else 0
-                    shape + Random.nextInt(4) + 100 * (taken - lost) + 75 * saved +
+                    val bonus = shape + Random.nextInt(4) +
                         6 * minOf(threatened, 5) + 5 * maxOf(0, friends - 1)
+                    search.consider(p, bonus + 100 * (taken - lost) + 75 * saved, bonus)
+                    continue
                 }
             }
             if (value > bestValue) {
@@ -261,6 +350,6 @@ class Game(val size: Int) {
                 best = p
             }
         }
-        return best
+        return search?.choose(trial) ?: best
     }
 }

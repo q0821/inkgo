@@ -141,10 +141,44 @@ class GameTest {
         }
     }
 
-    @Test fun tacticalOpponentCanCaptureOrRescueTheSameChain() {
+    private fun Game.canCaptureAtLeast(count: Int): Boolean {
+        val color = turn
+        val before = captures[color]
+        for (point in board.indices) {
+            if (!play(point)) continue
+            val taken = captures[color] - before
+            undo()
+            if (taken >= count) return true
+        }
+        return false
+    }
+
+    @Test fun tacticalOpponentCanCaptureEvenIfWhiteExtends() {
         val g = game(2, 0, 9, 1)
-        assertEquals(10, g.chooseMove(2))
-        assertTrue(g.play(80))
-        assertEquals(10, g.chooseMove(2))
+        assertTrue(g.play(g.chooseMove(2)))
+        if (g.captures[1] < 2) {
+            assertTrue("White extends at its only liberty", g.play(10))
+            assertTrue("Black can still capture the chain", g.canCaptureAtLeast(2))
+        }
+    }
+
+    @Test fun tacticalOpponentRescuesTheChainFromImmediateCapture() {
+        val g = game(2, 0, 9, 1, 80)
+        assertTrue(g.play(g.chooseMove(2)))
+        assertFalse("Black can no longer capture the chain in one move", g.canCaptureAtLeast(2))
+    }
+
+    @Test fun tacticalOpponentPrefersDoubleAtariOverAnImmediateCapture() {
+        // Black can take White 80 at 71, or attack both two-stone chains at 21.
+        // White can save either chain, but Black can then take the other one.
+        val setup = intArrayOf(10, 19, 11, 20, 13, 22, 14, 23, 18, 80, 24, 72, 29, 74, 31, 76, 79, 54)
+        for ((escape, capture) in listOf(28 to 32, 32 to 28)) {
+            val g = game(*setup)
+            assertEquals(21, g.chooseMove(2))
+            assertTrue(g.play(21))
+            assertTrue(g.play(escape))
+            assertTrue(g.play(capture))
+            assertEquals(2, g.captures[1])
+        }
     }
 }

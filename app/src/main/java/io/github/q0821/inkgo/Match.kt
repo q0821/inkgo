@@ -2,12 +2,13 @@ package io.github.q0821.inkgo
 
 import kotlin.math.abs
 
-enum class Rival(val title: String, val detail: String) {
-    FIRST("初學", "練習連接與吃子"),
-    EASY("入門", "主動吃子與救子"),
-    TACTIC("進階", "攻擊與防守"),
-    GNU("GNU Go", "離線引擎"),
-    PAIR("雙人", "輪流落子")
+enum class Rival(val title: String, val detail: String, val engineLevel: Int? = null) {
+    FIRST("落子練習", "練習連接與吃子"),
+    EASY("吃子練習", "主動吃子與救子"),
+    TACTIC("攻防練習", "預讀三手，練習吃子與救子"),
+    PRACTICE("實戰練習", "用 GNU Go 練習全盤攻防", engineLevel = 4),
+    GNU("熟手對弈", "GNU Go 離線引擎", engineLevel = 10),
+    PAIR("雙人對弈", "輪流落子")
 }
 
 enum class Stage { PLAY, COUNT, RESULT }

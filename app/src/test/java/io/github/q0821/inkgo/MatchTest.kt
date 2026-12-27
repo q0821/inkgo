@@ -35,6 +35,21 @@ class MatchTest {
         assertTrue(m.dead.isEmpty())
     }
 
+    @Test fun savedEngineGamesResumeWithTheSameOpponentAndTurn() {
+        val practice = Match(9, Rival.PRACTICE)
+        assertTrue(practice.play(40))
+        val restored = Record.decode(practice.record().encode()).restore()
+        assertEquals(Rival.PRACTICE, restored.rival)
+        assertEquals(listOf(40), restored.game.moves)
+        assertTrue(restored.computerTurn)
+        assertTrue(restored.play(20))
+        assertFalse(restored.computerTurn)
+
+        val existing = Record.decode("1|9|GNU|PLAY|40|").restore()
+        assertEquals(Rival.GNU, existing.rival)
+        assertTrue(existing.computerTurn)
+    }
+
     @Test fun undoDuringOrAfterWhiteTurnAlwaysReturnsToBlack() {
         val m = Match(19, Rival.FIRST)
         m.play(3)
