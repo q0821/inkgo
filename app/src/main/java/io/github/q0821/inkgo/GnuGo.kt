@@ -21,9 +21,14 @@ class GnuGo(libraryDir: String) {
                 .redirectOutput(output).redirectError(ProcessBuilder.Redirect.to(File("/dev/null"))).start()
             process = child
             child.outputStream.bufferedWriter().use { input ->
-                input.write("boardsize ${record.size}\nclear_board\nkomi 7.5\n")
+                input.write("boardsize ${record.size}\nclear_board\nkomi ${komiFor(record.handicap)}\n")
+                if (record.handicap > 0) {
+                    val stones = handicapStones(record.size, record.handicap)
+                        .joinToString(" ") { coordinate(it, record.size) }
+                    input.write("set_free_handicap $stones\n")
+                }
                 record.moves.forEachIndexed { i, p ->
-                    val color = if (i % 2 == 0) "black" else "white"
+                    val color = if (colorAt(record.handicap, i) == 1) "black" else "white"
                     val coord = if (p < 0) "pass" else coordinate(p, record.size)
                     input.write("play $color $coord\n")
                 }

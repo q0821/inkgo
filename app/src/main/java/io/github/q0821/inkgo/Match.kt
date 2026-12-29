@@ -6,6 +6,7 @@ enum class Rival(val title: String, val detail: String, val engineLevel: Int? = 
     FIRST("落子練習", "練習連接與吃子"),
     EASY("吃子練習", "主動吃子與救子"),
     TACTIC("攻防練習", "預讀三手，練習吃子與救子"),
+    ADVANCED("攻防進階", "預讀六手，練習吃子與救子"),
     PRACTICE("實戰練習", "用 GNU Go 練習全盤攻防", engineLevel = 4),
     GNU("熟手對弈", "GNU Go 離線引擎", engineLevel = 10),
     PAIR("雙人對弈", "輪流落子")
@@ -18,12 +19,14 @@ fun coordinate(p: Int, size: Int): String = if (p < 0) "虛手" else
 
 fun Score.result() = (if (black > white) "黑勝 " else "白勝 ") + "${abs(black - white)} 目"
 
-class Match(size: Int, var rival: Rival, val started: Long = System.currentTimeMillis()) {
-    val game = Game(size)
+class Match(size: Int, var rival: Rival, val started: Long = System.currentTimeMillis(), handicap: Int = 0) {
+    val game = Game(size, handicap)
     var stage = Stage.PLAY
         private set
     val dead = mutableSetOf<Int>()
     val computerTurn get() = stage == Stage.PLAY && game.turn == 2 && rival != Rival.PAIR
+    val canUndo get() = stage == Stage.PLAY &&
+        game.moves.size > (if (game.handicap > 0 && rival != Rival.PAIR) 1 else 0)
 
     fun play(point: Int): Boolean {
         if (stage != Stage.PLAY || !game.play(point)) return false
@@ -60,18 +63,18 @@ class Match(size: Int, var rival: Rival, val started: Long = System.currentTimeM
     }
 
     fun undo() {
-        if (stage != Stage.PLAY) return
+        if (!canUndo) return
         if (game.undo() && computerTurn) game.undo()
     }
 
-    fun record() = Record(started, game.size, rival, game.moves.toList(), stage, dead.toSet())
+    fun record() = Record(started, game.size, rival, game.moves.toList(), stage, dead.toSet(), game.handicap)
 }
 
-// Only moves are persisted; ko, capture totals and turn are restored by legal replay.
+// Replay from the fixed opening restores ko, capture totals and turn.
 data class Record(val started: Long, val size: Int, val rival: Rival, val moves: List<Int>,
-                  val stage: Stage, val dead: Set<Int>) {
+                  val stage: Stage, val dead: Set<Int>, val handicap: Int = 0) {
     fun restore(): Match {
-        val match = Match(size, rival, started)
+        val match = Match(size, rival, started, handicap)
         for (move in moves) require(match.play(move))
         require(!match.game.ended || stage != Stage.PLAY)
         if (stage != Stage.PLAY) {
@@ -84,18 +87,22 @@ data class Record(val started: Long, val size: Int, val rival: Rival, val moves:
     }
 
     fun encode() = listOf(started, size, rival.name, stage.name, moves.joinToString(","),
-        dead.joinToString(",")).joinToString("|")
+        dead.joinToString(","), handicap).joinToString("|")
 
     fun sgf() = buildString {
-        append("(;GM[1]FF[4]CA[UTF-8]AP[InkGo:1]SZ[$size]RU[Chinese]KM[7.5]")
+        append("(;GM[1]FF[4]CA[UTF-8]AP[InkGo:1]SZ[$size]RU[Chinese]KM[${komiFor(handicap)}]")
+        fun point(p: Int) { append('a' + p % size).append('a' + p / size) }
+        if (handicap > 0) {
+            append("HA[$handicap]PL[W]AB")
+            for (p in handicapStones(size, handicap)) { append('['); point(p); append(']') }
+        }
         if (stage == Stage.RESULT) {
             val score = restore().game.score(dead)
             append(if (score.black > score.white) "RE[B+" else "RE[W+")
             append(abs(score.black - score.white)).append(']')
         }
-        fun point(p: Int) { append('a' + p % size).append('a' + p / size) }
         moves.forEachIndexed { index, p ->
-            append(if (index % 2 == 0) ";B[" else ";W[")
+            append(if (colorAt(handicap, index) == 1) ";B[" else ";W[")
             if (p >= 0) point(p)
             append(']')
         }
@@ -111,7 +118,7 @@ data class Record(val started: Long, val size: Int, val rival: Rival, val moves:
             val parts = text.split('|')
             fun points(i: Int) = if (parts[i].isEmpty()) emptyList() else parts[i].split(',').map(String::toInt)
             return Record(parts[0].toLong(), parts[1].toInt(), Rival.valueOf(parts[2]),
-                points(4), Stage.valueOf(parts[3]), points(5).toSet())
+                points(4), Stage.valueOf(parts[3]), points(5).toSet(), parts.getOrNull(6)?.toInt() ?: 0)
         }
     }
 }

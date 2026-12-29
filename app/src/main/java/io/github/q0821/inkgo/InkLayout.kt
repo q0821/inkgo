@@ -137,6 +137,12 @@ class InkLayout(context: Context) : LinearLayout(context) {
     private val status = label(20, true, flexible = true)
     private val hint = label(14, flexible = true)
     private val keys = List(4) { Key(true) }
+    val players: Button = Key(false)
+    val daily: Button = Key(false).apply { text = "每日死活" }
+    private val prompt = label(20, true, flexible = true).apply {
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val learningRow: LinearLayout
 
     init {
         orientation = VERTICAL
@@ -160,6 +166,11 @@ class InkLayout(context: Context) : LinearLayout(context) {
         addView(View(context).apply { setBackgroundColor(Color.BLACK) }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
             setMargins(dp(gutter), 0, dp(gutter), 0)
         })
+        learningRow = row(48).apply {
+            cell(players)
+            cell(daily)
+            cell(prompt, 2f)
+        }
         row(36).apply {
             cell(black)
             cell(count)
@@ -194,6 +205,18 @@ class InkLayout(context: Context) : LinearLayout(context) {
             sizeKey.symbol(if (review) 0 else R.drawable.pick, true)
             rivalKey.symbol(if (review) 0 else R.drawable.pick, true)
         }
+    }
+
+    fun learning(name: String, enabled: Boolean, question: String? = null, visible: Boolean = true) {
+        players.showText(name)
+        players.contentDescription = "切換本機玩家：$name"
+        players.isEnabled = enabled
+        daily.isEnabled = enabled
+        learningRow.visibility = if (visible) VISIBLE else GONE
+        players.visibility = if (question == null) VISIBLE else GONE
+        daily.visibility = players.visibility
+        prompt.visibility = if (question == null) GONE else VISIBLE
+        prompt.showText(question.orEmpty())
     }
 
     fun stats(game: Game, score: Score?, step: String) {

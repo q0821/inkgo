@@ -8,9 +8,39 @@ data class Score(val black: Int, val white: Double, val territory: IntArray)
 private const val BLACK = 1
 private const val WHITE = 2
 private const val PASS = -1
-private const val KOMI = 7.5
 
-class Game(val size: Int) {
+internal fun komiFor(handicap: Int) = if (handicap == 0) 7.5 else 0.5
+
+internal fun colorAt(handicap: Int, ply: Int) =
+    if ((ply % 2 == 0) == (handicap == 0)) BLACK else WHITE
+
+internal fun handicapStones(size: Int, handicap: Int): IntArray {
+    require(handicap == 0 || handicap in 2..9)
+    if (handicap == 0) return IntArray(0)
+    val low = if (size == 9) 2 else 3
+    val high = size - 1 - low
+    val mid = size / 2
+    val stones = IntArray(handicap)
+    var i = 0
+    fun add(x: Int, y: Int) { stones[i++] = y * size + x }
+    add(high, low)
+    add(low, high)
+    if (handicap >= 3) add(high, high)
+    if (handicap >= 4) add(low, low)
+    if (handicap >= 6) {
+        add(low, mid)
+        add(high, mid)
+    }
+    if (handicap >= 8) {
+        add(mid, low)
+        add(mid, high)
+    }
+    if (handicap >= 5 && handicap % 2 == 1) add(mid, mid)
+    return stones
+}
+
+class Game(val size: Int, val handicap: Int = 0, setup: IntArray? = null,
+           private val whiteFirst: Boolean = handicap != 0) {
     init {
         require(size == 9 || size == 13 || size == 19)
     }
@@ -34,10 +64,13 @@ class Game(val size: Int) {
         val hash = stones.contentHashCode()
     }
 
-    private val positions = mutableListOf(Position(IntArray(size * size), 0))
+    private val positions = mutableListOf(Position(setup?.copyOf() ?: IntArray(size * size).also { stones ->
+        if (handicap != 0) for (point in handicapStones(size, handicap)) stones[point] = BLACK
+    }, 0))
     private val played = mutableListOf<Int>()
     val board: IntArray get() = positions.last().stones
-    val turn: Int get() = 1 + played.size % 2
+    val turn: Int get() = colorAt(if (whiteFirst) 2 else 0, played.size)
+    val komi: Double get() = komiFor(handicap)
     val moves: List<Int> get() = played
     val ended: Boolean get() = played.size >= 2 && played.last() == PASS && played[played.size - 2] == PASS
     val captures = IntArray(3)
@@ -125,6 +158,13 @@ class Game(val size: Int) {
         return scan.points.copyOf(scan.count)
     }
 
+    internal fun liberties(point: Int): IntArray {
+        if (point !in board.indices || board[point] == 0) return IntArray(0)
+        val scan = Scan()
+        scan.fill(board, point)
+        return scan.liberties.copyOf(scan.libertyCount)
+    }
+
     fun score(dead: Set<Int>): Score {
         val stones = if (dead.isEmpty()) board else board.copyOf().also { copy ->
             for (point in dead) copy[point] = 0
@@ -147,7 +187,7 @@ class Game(val size: Int) {
                 }
             }
         }
-        return Score(area[BLACK], area[WHITE] + KOMI, territory)
+        return Score(area[BLACK], area[WHITE] + komi, territory)
     }
 
     private class Chain(val stones: IntArray, val liberties: IntArray)
@@ -262,7 +302,49 @@ class Game(val size: Int) {
             return best
         }
 
-        fun choose(trial: IntArray): Int {
+        // Six plies including the root move; three local replies plus a quiet move at each ply.
+        private val deepBoards by lazy { Array(5) { IntArray(board.size) } }
+        private val deepPoints by lazy { Array(5) { IntArray(board.size) } }
+        private val deepRanks by lazy { Array(5) { IntArray(3) } }
+        private val deepMoves by lazy { Array(5) { IntArray(3) } }
+        private val path by lazy { arrayOfNulls<IntArray>(5) }
+
+        private fun continuation(stones: IntArray, color: Int, ply: Int, cutoff: Int): Int {
+            if (ply == 5) return 0
+            path[ply] = stones
+            val trial = deepBoards[ply]
+            val points = deepPoints[ply]
+            val ranks = deepRanks[ply]
+            val moves = deepMoves[ply]
+            var count = 0
+            val choices = ataris(stones, points)
+            for (i in 0 until choices) {
+                stones.copyInto(trial)
+                val taken = scan.place(trial, points[i], color)
+                if (taken < 0 || (0..ply).any { path[it]!!.contentEquals(trial) }) continue
+                val rank = taken * 100 + scan.libertyCount
+                var slot = count
+                while (slot > 0 && rank > ranks[slot - 1]) slot--
+                if (slot == moves.size) continue
+                for (j in minOf(count, moves.lastIndex) downTo slot + 1) {
+                    moves[j] = moves[j - 1]
+                    ranks[j] = ranks[j - 1]
+                }
+                moves[slot] = points[i]
+                ranks[slot] = rank
+                if (count < moves.size) count++
+            }
+            var best = -continuation(stones, 3 - color, ply + 1, Int.MAX_VALUE)
+            for (i in 0 until count) {
+                if (best >= cutoff) break
+                stones.copyInto(trial)
+                val taken = scan.place(trial, moves[i], color)
+                best = maxOf(best, taken - continuation(trial, 3 - color, ply + 1, taken - best))
+            }
+            return best
+        }
+
+        fun choose(trial: IntArray, deep: Boolean): Int {
             val color = turn
             var best = PASS
             var bestValue = Int.MIN_VALUE
@@ -270,6 +352,14 @@ class Game(val size: Int) {
                 val point = candidates[i]
                 board.copyInto(trial)
                 val taken = scan.place(trial, point)
+                if (deep) {
+                    val value = 100 * (taken - continuation(trial, 3 - color, 0, Int.MAX_VALUE)) + bonuses[i]
+                    if (value > bestValue) {
+                        best = point
+                        bestValue = value
+                    }
+                    continue
+                }
                 var worst = taken + finalCapture(trial, color, null)
                 if (100 * worst + bonuses[i] <= bestValue) continue
                 val replyCount = ataris(trial, replies)
@@ -350,6 +440,6 @@ class Game(val size: Int) {
                 best = p
             }
         }
-        return search?.choose(trial) ?: best
+        return search?.choose(trial, deep = level == 3) ?: best
     }
 }

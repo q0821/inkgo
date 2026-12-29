@@ -50,6 +50,66 @@ class MatchTest {
         assertTrue(existing.computerTurn)
     }
 
+    @Test fun fixedHandicapStartsWhiteOnEachBoardSize() {
+        for (size in listOf(9, 13, 19)) {
+            val edge = if (size == 9) 2 else 3
+            val opposite = size - 1 - edge
+            val middle = size / 2
+            fun point(x: Int, y: Int) = y * size + x
+            val openings = listOf(
+                point(opposite, edge), point(edge, opposite), point(opposite, opposite),
+                point(edge, edge), point(edge, middle), point(opposite, middle),
+                point(middle, edge), point(middle, opposite)
+            )
+            for (count in 2..9) {
+                val game = Game(size, count)
+                val centered = count in setOf(5, 7, 9)
+                val expected = openings.take(count - if (centered) 1 else 0).toMutableSet()
+                if (centered) expected.add(point(middle, middle))
+                assertEquals(expected, game.board.indices.filter { game.board[it] == 1 }.toSet())
+                assertFalse(game.play(expected.first()))
+                assertTrue(game.play(0))
+                assertEquals(2, game.board[0])
+                assertTrue(game.undo())
+                assertEquals(expected, game.board.indices.filter { game.board[it] == 1 }.toSet())
+            }
+        }
+    }
+
+    @Test fun handicapSurvivesSaveUndoAndSgfWithoutCountingSetupAsMoves() {
+        val m = Match(9, Rival.PRACTICE, handicap = 6)
+        assertTrue(m.computerTurn)
+        assertFalse(m.canUndo)
+        assertTrue(m.play(0))
+        assertTrue(m.play(1))
+        assertTrue(m.play(9))
+
+        val record = Record.decode(m.record().encode())
+        val restored = record.restore()
+        assertArrayEquals(m.game.board, restored.game.board)
+        assertEquals(2.5, restored.game.score(emptySet()).white, 0.0)
+        assertTrue(record.sgf().endsWith("KM[0.5]HA[6]PL[W]AB[gc][cg][gg][cc][ce][ge];W[aa];B[ba];W[ab])"))
+
+        restored.undo()
+        assertEquals(listOf(0), restored.game.moves)
+        assertEquals(1, restored.game.turn)
+        assertFalse(restored.canUndo)
+        restored.undo()
+        assertEquals(2, restored.game.board[0])
+        assertEquals(1, restored.game.board[24])
+    }
+
+    @Test fun pairCanUndoFirstWhiteMoveButNotRemoveHandicapStones() {
+        val m = Match(9, Rival.PAIR, handicap = 2)
+        assertTrue(m.play(0))
+        assertTrue(m.canUndo)
+        m.undo()
+        assertFalse(m.canUndo)
+        assertEquals(2, m.game.turn)
+        assertEquals(1, m.game.board[24])
+        assertEquals(0, m.game.board[0])
+    }
+
     @Test fun undoDuringOrAfterWhiteTurnAlwaysReturnsToBlack() {
         val m = Match(19, Rival.FIRST)
         m.play(3)

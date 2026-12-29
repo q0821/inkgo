@@ -23,7 +23,7 @@ class BoardView(context: Context) : View(context) {
     private val line = (0.8f * density).roundToInt().coerceAtLeast(1).toFloat()
     private val grid = Paint().apply { color = Color.BLACK; strokeWidth = line }
     private val edge = Paint(grid).apply { strokeWidth = line + 1f }
-    private val border = FloatArray(16)
+    private var border = FloatArray(0)
     private var lines = FloatArray(0)
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -31,6 +31,8 @@ class BoardView(context: Context) : View(context) {
     private var topEdge = 0f
     private var step = 0f
     private var size = 0
+    private var window: BoardWindow? = null
+    private var visible = BoardWindow.full(0)
 
     // Game mutates in place. Keep just the visible state, reusing storage across moves.
     private var stones = IntArray(0)
@@ -42,6 +44,8 @@ class BoardView(context: Context) : View(context) {
     private var cursor = 0
     private var pressedPoint = NO_ID
     private var confirmKey = KeyEvent.KEYCODE_UNKNOWN
+    private var targets: Set<Int> = emptySet()
+    private var focusPoint = NO_ID
 
     init {
         isFocusable = true
@@ -49,23 +53,34 @@ class BoardView(context: Context) : View(context) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
-    fun render(game: Game, score: Score?, dead: Set<Int>, interactive: Boolean) {
+    internal fun render(game: Game, score: Score?, dead: Set<Int>, interactive: Boolean,
+                        targets: Set<Int> = emptySet(), focusPoint: Int = NO_ID, window: BoardWindow? = null) {
         val resized = size != game.size
-        if (resized) {
+        val moved = resized || this.window != window
+        if (moved) {
             clearVirtualFocus()
             hoveredPoint = NO_ID
             size = game.size
-            lines = FloatArray((size - 2) * 8)
+            this.window = window
+            visible = window ?: BoardWindow.full(size)
+            val edges = (if (visible.left == 0) 1 else 0) + (if (visible.top == 0) 1 else 0) +
+                (if (visible.right == size) 1 else 0) + (if (visible.bottom == size) 1 else 0)
+            border = FloatArray(edges * 4)
+            lines = FloatArray((visible.columns + visible.rows - edges) * 4)
+            cursor = visible.centerPoint(size)
+            placeGrid()
+        }
+        if (resized) {
             stones = IntArray(game.board.size)
             territory = IntArray(stones.size)
             this.dead = BooleanArray(stones.size)
-            cursor = stones.size / 2
-            placeGrid()
         }
         val latest = game.moves.lastOrNull() ?: NO_ID
-        var changed = resized || last != latest
+        var changed = moved || last != latest || this.targets != targets || this.focusPoint != focusPoint
         last = latest
-        for (p in stones.indices) {
+        this.targets = targets
+        this.focusPoint = focusPoint
+        visible.forEachPoint(size) { p ->
             val stone = game.board[p]
             val owner = score?.territory?.get(p) ?: 0
             val marked = stone != 0 && dead.isNotEmpty() && p in dead
@@ -104,39 +119,45 @@ class BoardView(context: Context) : View(context) {
     private fun placeGrid() {
         val w = width - paddingLeft - paddingRight
         val h = height - paddingTop - paddingBottom
-        val side = min(w, h).coerceAtLeast(0)
-        leftEdge = paddingLeft + (w - side) / 2f
-        topEdge = paddingTop + (h - side) / 2f
         if (size == 0) return
-        step = side.toFloat() / size
-        val end = size - 1
+        step = min(w.toFloat() / visible.columns, h.toFloat() / visible.rows).coerceAtLeast(0f)
+        leftEdge = paddingLeft + (w - visible.columns * step) / 2f
+        topEdge = paddingTop + (h - visible.rows * step) / 2f
         val half = edge.strokeWidth / 2
-        for (i in 0..end) {
-            val coords = if (i == 0 || i == end) border else lines
-            val offset = when (i) {
-                0 -> 0
-                end -> 8
-                else -> (i - 1) * 8
-            }
-            coords[offset] = x(i)
-            coords[offset + 1] = y(0) - half
-            coords[offset + 2] = x(i)
-            coords[offset + 3] = y(end) + half
-            coords[offset + 4] = x(0) - half
-            coords[offset + 5] = y(i)
-            coords[offset + 6] = x(end) + half
-            coords[offset + 7] = y(i)
+        val left = if (visible.left == 0) x(0) - half else leftEdge
+        val right = if (visible.right == size) x(size - 1) + half else leftEdge + visible.columns * step
+        val top = if (visible.top == 0) y(0) - half else topEdge
+        val bottom = if (visible.bottom == size) y(size - 1) + half else topEdge + visible.rows * step
+        var gridOffset = 0
+        var borderOffset = 0
+        fun line(onEdge: Boolean, x1: Float, y1: Float, x2: Float, y2: Float) {
+            val coords = if (onEdge) border else lines
+            val offset = if (onEdge) borderOffset else gridOffset
+            coords[offset] = x1
+            coords[offset + 1] = y1
+            coords[offset + 2] = x2
+            coords[offset + 3] = y2
+            if (onEdge) borderOffset += 4 else gridOffset += 4
+        }
+        for (column in visible.left until visible.right) {
+            val x = x(column)
+            line(column == 0 || column == size - 1, x, top, x, bottom)
+        }
+        for (row in visible.top until visible.bottom) {
+            val y = y(row)
+            line(row == 0 || row == size - 1, left, y, right, y)
         }
     }
 
-    private fun x(column: Int) = leftEdge + (column + 0.5f) * step
-    private fun y(row: Int) = topEdge + (row + 0.5f) * step
+    private fun x(column: Int) = leftEdge + (column - visible.left + 0.5f) * step
+    private fun y(row: Int) = topEdge + (row - visible.top + 0.5f) * step
+    private fun isVisiblePoint(point: Int) = point in stones.indices && visible.contains(point, size)
 
     private fun pointAt(px: Float, py: Float): Int {
         if (step <= 0f || px < leftEdge || py < topEdge) return NO_ID
         val column = ((px - leftEdge) / step).toInt()
         val row = ((py - topEdge) / step).toInt()
-        return if (column < size && row < size) row * size + column else NO_ID
+        return visible.pointAt(column, row, size)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -145,7 +166,7 @@ class BoardView(context: Context) : View(context) {
         canvas.drawLines(border, edge)
         val radius = step * 0.458f
         val outline = (step * 0.05f).coerceIn(1f, 2.5f * density)
-        for (p in stones.indices) {
+        visible.forEachPoint(size) { p ->
             val column = p % size
             val row = p / size
             val cx = x(column)
@@ -184,6 +205,20 @@ class BoardView(context: Context) : View(context) {
                 ink.color = Color.BLACK
                 canvas.drawCircle(cx, cy, step * 0.083f, ink)
             }
+        }
+        for (p in targets) {
+            if (!isVisiblePoint(p) || stones[p] == 0) continue
+            stroke.color = if (stones[p] == 1) Color.WHITE else Color.BLACK
+            stroke.strokeWidth = outline
+            canvas.drawCircle(x(p % size), y(p / size), step * 0.33f, stroke)
+        }
+        if (isVisiblePoint(focusPoint)) {
+            val cx = x(focusPoint % size)
+            val cy = y(focusPoint / size)
+            val d = step * 0.20f
+            stroke.color = if (stones[focusPoint] == 1) Color.WHITE else Color.BLACK
+            stroke.strokeWidth = outline * 1.5f
+            canvas.drawRect(cx - d, cy - d, cx + d, cy + d, stroke)
         }
         if (isFocused) {
             val cx = x(cursor % size)
@@ -261,7 +296,7 @@ class BoardView(context: Context) : View(context) {
                 }
                 else -> NO_ID
             }
-            if (next in stones.indices) {
+            if (isVisiblePoint(next)) {
                 select(next)
                 return true
             }
@@ -332,16 +367,18 @@ class BoardView(context: Context) : View(context) {
                 val host = AccessibilityNodeInfo.obtain(board)
                 board.onInitializeAccessibilityNodeInfo(host)
                 host.className = "android.widget.GridView"
-                host.collectionInfo = AccessibilityNodeInfo.CollectionInfo.obtain(size, size, false)
-                for (point in stones.indices) host.addChild(board, point)
+                host.collectionInfo = AccessibilityNodeInfo.CollectionInfo.obtain(visible.rows, visible.columns, false)
+                visible.forEachPoint(size) { host.addChild(board, it) }
                 return host
             }
-            if (p !in stones.indices) return null
+            if (!isVisiblePoint(p)) return null
             val row = p / size
             val column = p % size
             val bounds = Rect(
-                (leftEdge + column * step).roundToInt(), (topEdge + row * step).roundToInt(),
-                (leftEdge + (column + 1) * step).roundToInt(), (topEdge + (row + 1) * step).roundToInt()
+                (leftEdge + (column - visible.left) * step).roundToInt(),
+                (topEdge + (row - visible.top) * step).roundToInt(),
+                (leftEdge + (column - visible.left + 1) * step).roundToInt(),
+                (topEdge + (row - visible.top + 1) * step).roundToInt()
             )
             val node = AccessibilityNodeInfo.obtain(board, p)
             node.setParent(board)
@@ -352,8 +389,14 @@ class BoardView(context: Context) : View(context) {
             node.isVisibleToUser = isShown && step > 0f
             node.packageName = context.packageName
             node.className = "android.view.View"
-            node.contentDescription = describe(p)
-            node.collectionItemInfo = AccessibilityNodeInfo.CollectionItemInfo.obtain(row, 1, column, 1, false)
+            node.contentDescription = buildString {
+                append(describe(p))
+                if (p in targets && stones[p] != 0) append("，目標棋子")
+                if (p == focusPoint) append("，標記落子點")
+            }
+            node.collectionItemInfo = AccessibilityNodeInfo.CollectionItemInfo.obtain(
+                row - visible.top, 1, column - visible.left, 1, false
+            )
             node.isEnabled = true
             node.isClickable = actionable(p)
             if (node.isClickable) node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
@@ -367,12 +410,12 @@ class BoardView(context: Context) : View(context) {
 
         override fun findFocus(focus: Int): AccessibilityNodeInfo? {
             val p = if (focus == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) focusedPoint else if (isFocused) cursor else NO_ID
-            return if (p in stones.indices) createAccessibilityNodeInfo(p) else null
+            return if (isVisiblePoint(p)) createAccessibilityNodeInfo(p) else null
         }
 
         override fun performAction(p: Int, action: Int, arguments: Bundle?): Boolean {
             if (p == HOST_VIEW_ID) return performAccessibilityAction(action, arguments)
-            if (p !in stones.indices) return false
+            if (!isVisiblePoint(p)) return false
             when (action) {
                 AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> {
                     if (p == focusedPoint) return false
