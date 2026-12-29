@@ -4,6 +4,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MatchTest {
+    @Test fun whitePlayerStartsAfterBlackAndCanUndoOnlyTheirOwnRound() {
+        val match = Match(13, Rival.PRACTICE, playWhite = true)
+        assertTrue(match.computerTurn)
+        assertTrue(match.play(84))
+        assertFalse(match.computerTurn)
+        assertFalse(match.canUndo)
+        assertTrue(match.play(85))
+        assertTrue(match.computerTurn)
+        assertTrue(match.play(86))
+        val restored = Record.decode(match.record().encode()).restore()
+        assertTrue(restored.playWhite)
+        restored.undo()
+        assertEquals(listOf(84), restored.game.moves)
+        assertFalse(restored.computerTurn)
+    }
+
+    @Test fun whitePlayerStartsHandicapGameAndUndoKeepsBlackSetup() {
+        val match = Match(13, Rival.PRACTICE, handicap = 4, playWhite = true)
+        assertFalse(match.computerTurn)
+        assertTrue(match.play(84))
+        assertTrue(match.computerTurn)
+        assertTrue(match.play(85))
+        match.undo()
+        assertFalse(match.computerTurn)
+        assertTrue(match.game.moves.isEmpty())
+        assertEquals(4, match.game.board.count { it == 1 })
+        assertFalse(Record.decode("1|13|PRACTICE|PLAY|84||0").playWhite)
+    }
+
     @Test fun consecutivePassesScoreAndResumeWithoutLosingStones() {
         val m = Match(9, Rival.PAIR)
         for (p in listOf(2, -1, 13, 66, -1)) assertTrue(m.play(p))

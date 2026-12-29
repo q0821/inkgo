@@ -19,14 +19,17 @@ fun coordinate(p: Int, size: Int): String = if (p < 0) "虛手" else
 
 fun Score.result() = (if (black > white) "黑勝 " else "白勝 ") + "${abs(black - white)} 目"
 
-class Match(size: Int, var rival: Rival, val started: Long = System.currentTimeMillis(), handicap: Int = 0) {
+class Match(size: Int, var rival: Rival, val started: Long = System.currentTimeMillis(), handicap: Int = 0,
+            val playWhite: Boolean = false) {
     val game = Game(size, handicap)
     var stage = Stage.PLAY
         private set
     val dead = mutableSetOf<Int>()
-    val computerTurn get() = stage == Stage.PLAY && game.turn == 2 && rival != Rival.PAIR
-    val canUndo get() = stage == Stage.PLAY &&
-        game.moves.size > (if (game.handicap > 0 && rival != Rival.PAIR) 1 else 0)
+    private val computerColor get() = if (playWhite) 1 else 2
+    val computerTurn get() = stage == Stage.PLAY && rival != Rival.PAIR && game.turn == computerColor
+    val hasHumanTurn get() = game.moves.size >
+        (if (rival != Rival.PAIR && colorAt(game.handicap, 0) == computerColor) 1 else 0)
+    val canUndo get() = stage == Stage.PLAY && hasHumanTurn
 
     fun play(point: Int): Boolean {
         if (stage != Stage.PLAY || !game.play(point)) return false
@@ -67,14 +70,14 @@ class Match(size: Int, var rival: Rival, val started: Long = System.currentTimeM
         if (game.undo() && computerTurn) game.undo()
     }
 
-    fun record() = Record(started, game.size, rival, game.moves.toList(), stage, dead.toSet(), game.handicap)
+    fun record() = Record(started, game.size, rival, game.moves.toList(), stage, dead.toSet(), game.handicap, playWhite)
 }
 
 // Replay from the fixed opening restores ko, capture totals and turn.
 data class Record(val started: Long, val size: Int, val rival: Rival, val moves: List<Int>,
-                  val stage: Stage, val dead: Set<Int>, val handicap: Int = 0) {
+                  val stage: Stage, val dead: Set<Int>, val handicap: Int = 0, val playWhite: Boolean = false) {
     fun restore(): Match {
-        val match = Match(size, rival, started, handicap)
+        val match = Match(size, rival, started, handicap, playWhite)
         for (move in moves) require(match.play(move))
         require(!match.game.ended || stage != Stage.PLAY)
         if (stage != Stage.PLAY) {
@@ -87,7 +90,7 @@ data class Record(val started: Long, val size: Int, val rival: Rival, val moves:
     }
 
     fun encode() = listOf(started, size, rival.name, stage.name, moves.joinToString(","),
-        dead.joinToString(","), handicap).joinToString("|")
+        dead.joinToString(","), handicap, playWhite).joinToString("|")
 
     fun sgf() = buildString {
         append("(;GM[1]FF[4]CA[UTF-8]AP[InkGo:1]SZ[$size]RU[Chinese]KM[${komiFor(handicap)}]")
@@ -118,7 +121,8 @@ data class Record(val started: Long, val size: Int, val rival: Rival, val moves:
             val parts = text.split('|')
             fun points(i: Int) = if (parts[i].isEmpty()) emptyList() else parts[i].split(',').map(String::toInt)
             return Record(parts[0].toLong(), parts[1].toInt(), Rival.valueOf(parts[2]),
-                points(4), Stage.valueOf(parts[3]), points(5).toSet(), parts.getOrNull(6)?.toInt() ?: 0)
+                points(4), Stage.valueOf(parts[3]), points(5).toSet(), parts.getOrNull(6)?.toInt() ?: 0,
+                parts.getOrNull(7) == "true")
         }
     }
 }

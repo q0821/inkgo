@@ -32,7 +32,7 @@ class GnuGo(libraryDir: String) {
                     val coord = if (p < 0) "pass" else coordinate(p, record.size)
                     input.write("play $color $coord\n")
                 }
-                input.write("1 genmove white\nquit\n")
+                input.write("1 genmove ${if (record.playWhite) "black" else "white"}\nquit\n")
             }
             if (!child.waitFor(25, TimeUnit.SECONDS)) throw IOException("GNU Go timeout")
             val result = output.useLines { lines ->

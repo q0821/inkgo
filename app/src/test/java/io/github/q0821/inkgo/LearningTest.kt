@@ -5,59 +5,109 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LearningTest {
-    @Test fun everyDailyPuzzleShowsLegalWinningAndLosingLines() {
-        val day = LocalDate.of(2026, 1, 1)
-        val seen = mutableSetOf<Int>()
-        for (i in 0L until LifePuzzle.COUNT) {
-            val puzzle = LifePuzzle.forDate(day.plusDays(i))
-            seen.add(puzzle.number)
-            val opening = puzzle.board()
-            assertEquals(if (puzzle.live) 1 else 2, opening.turn)
-            assertEquals(puzzle.target, opening.group(puzzle.target.first()).toSet())
-            for (move in listOf(puzzle.answer, *puzzle.ends.toTypedArray())) {
-                val board = puzzle.board()
-                val line = puzzle.line(move)
-                for (ply in line) {
-                    if (ply < 0) for (eye in puzzle.ends) assertFalse(board.play(eye))
-                    assertTrue("題 ${puzzle.number}：${coordinate(ply, board.size)}", board.play(ply))
-                }
-                val lives = puzzle.live == (move == puzzle.answer)
-                assertTrue(puzzle.target.all { (board.board[it] == 1) == lives })
-                if (lives && board.turn == 2) for (eye in puzzle.ends) assertFalse(board.play(eye))
-            }
+    @Test fun hundredDayCycleHasUniqueSetupsAndIncreasingReadingDepth() {
+        val day = LocalDate.of(2026, 12, 31)
+        val seen = mutableSetOf<List<Int>>()
+        for (i in 0 until 100) {
+            val puzzle = LifePuzzle.at(LifePuzzle.index(day, day.plusDays(i.toLong())))
+            assertEquals(i, puzzle.number)
+            assertTrue(seen.add(puzzle.board().board.toList()))
+            val depth = 1 + i / 20 * 2
+            assertTrue(puzzle.depth == depth || (depth == 9 && puzzle.depth == 11))
+            checkPuzzle(puzzle)
         }
-        assertEquals(LifePuzzle.COUNT, seen.size)
+        assertEquals(0, LifePuzzle.index(day, day.plusDays(100)))
+        assertEquals(99, LifePuzzle.index(day, day.minusDays(1)))
     }
 
-    @Test fun dailyZoomKeepsAllSetupStonesAndAnswerCoordinatesVisible() {
-        val day = LocalDate.of(2026, 1, 1)
-        var touchesEdge = false
-        var interior = false
-        for (i in 0L until LifePuzzle.COUNT) {
-            val puzzle = LifePuzzle.forDate(day.plusDays(i))
-            val window = puzzle.window
-            val board = puzzle.board()
-            val size = board.size
-            assertTrue(window.columns < size && window.rows < size)
-            if (window.left == 0 || window.top == 0 || window.right == size || window.bottom == size) touchesEdge = true
-            else interior = true
-            for (p in board.board.indices) {
-                if (board.board[p] != 0 || p == puzzle.answer || p in puzzle.ends) {
-                    assertTrue(window.contains(p, size))
-                    assertEquals(p, window.pointAt(p % size - window.left, p / size - window.top, size))
-                }
-            }
-            assertEquals(-1, window.pointAt(window.columns, 0, size))
-            assertEquals(-1, window.pointAt(0, window.rows, size))
+    @Test fun oldAttemptsReopenTheOriginalThirtyPositions() {
+        val old = Attempt.decode("false|true|false|true")
+        assertEquals(-1, old.number)
+        assertTrue(old.needsReview)
+        for (i in 0L until 30L) {
+            val puzzle = LifePuzzle.legacy(LocalDate.ofEpochDay(i))
+            assertEquals(i.toInt(), puzzle.number)
+            val layout = i.toInt() / 2
+            assertEquals((3 + layout / 3) * 13 + 3 + layout % 3 * 2, puzzle.answer)
+            checkPuzzle(puzzle)
         }
-        assertTrue(touchesEdge && interior)
+    }
+
+    private fun checkPuzzle(puzzle: LifePuzzle) {
+        val game = puzzle.board()
+        val seed = puzzle.target.first()
+        val size = game.size
+        val view = puzzle.window
+        val area = game.liberties(seed)
+        assertEquals(puzzle.target, game.group(seed).toSet())
+        assertEquals(puzzle.firstColor, game.turn)
+        assertTrue(view.columns < size && view.rows < size)
+        assertEquals(-1, view.pointAt(view.columns, 0, size))
+        assertEquals(-1, view.pointAt(0, view.rows, size))
+        for (p in game.board.indices) {
+            if (game.board[p] == 0 && p !in area) continue
+            assertTrue(view.contains(p, size))
+            assertEquals(p, view.pointAt(p % size - view.left, p / size - view.top, size))
+        }
+        assertTrue(puzzle.answer in area)
+        for (point in area) {
+            val path = requireNotNull(puzzle.line(point))
+            assertEquals(point, path.first())
+            for (p in path) {
+                assertTrue(view.contains(p, size))
+                assertTrue("題 ${puzzle.number + 1}：${coordinate(p, size)}", game.play(p))
+            }
+            val lives = puzzle.live == (point == puzzle.answer)
+            assertTrue(puzzle.target.all { (game.board[it] == puzzle.defender) == lives })
+            if (lives) assertTrue("缺兩眼：${puzzle.number + 1}", twoEyes(game, seed))
+            repeat(path.size) { game.undo() }
+
+            // Check every legal local defense, not just the example line.
+            assertTrue(game.play(point))
+            assertEquals("題 ${puzzle.number + 1}：${coordinate(point, size)}", lives, survives(game, seed, puzzle.defender))
+            game.undo()
+        }
+    }
+
+    // In these enclosed shapes every inner point touches the same wall. Two disconnected
+    // areas with liberties are independent eyes, even if they contain trapped stones.
+    private fun twoEyes(game: Game, seed: Int): Boolean {
+        val liberties = game.liberties(seed)
+        if (liberties.size < 2) return false
+        val connected = mutableSetOf(liberties.first())
+        val queue = ArrayDeque(connected)
+        while (queue.isNotEmpty()) {
+            val p = queue.removeFirst()
+            for (q in intArrayOf(p - 1, p + 1, p - game.size, p + game.size)) {
+                if (game.board[q] != game.board[seed] && connected.add(q)) queue.add(q)
+            }
+        }
+        return liberties.any { it !in connected }
+    }
+
+    private fun survives(game: Game, seed: Int, defender: Int): Boolean {
+        if (game.board[seed] == 0) return false
+        if (twoEyes(game, seed)) return true
+        val defend = game.turn == defender
+        for (point in game.liberties(seed)) {
+            if (!game.play(point)) continue
+            val survives = survives(game, seed, defender)
+            game.undo()
+            if (survives == defend) return defend
+        }
+        if (!defend) return true
+        check(game.play(-1))
+        val lives = survives(game, seed, defender)
+        game.undo()
+        return lives
     }
 
     @Test fun attemptRetainsFirstAnswerAndHintAfterSuccessfulRetry() {
-        val failed = Attempt().hint().answer(false)
+        val failed = Attempt(number = 99).hint().answer(false)
         assertTrue(failed.needsReview)
         val retried = Attempt.decode(failed.answer(true).encode())
         assertEquals(false, retried.first)
+        assertEquals(99, retried.number)
         assertTrue(retried.hinted)
         assertTrue(retried.solved)
         assertFalse(retried.needsReview)

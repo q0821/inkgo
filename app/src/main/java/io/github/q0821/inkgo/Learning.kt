@@ -38,94 +38,102 @@ internal class Players(private val prefs: SharedPreferences) {
 
     fun rename(name: String) { prefs.edit().putString("player:$active", name).apply() }
 
-    fun current() = prefs.getString("${prefix}current", null)?.let { Record.decode(it).restore() } ?: Match(13, Rival.FIRST)
+    fun savedGame(id: Long = active) = prefs.getString("p:$id:current", null)?.let(Record::decode)
+    fun current() = savedGame()?.restore() ?: Match(13, Rival.FIRST)
     fun save(match: Match) { prefs.edit().putString("${prefix}current", match.record().encode()).apply() }
-    fun archive(previous: Record, next: Match) {
-        val editor = prefs.edit().putString("${prefix}current", next.record().encode())
-        if (previous.moves.isNotEmpty()) editor.putString("${prefix}game:${previous.started}", previous.encode())
+    fun startGame(id: Long, next: Match) {
+        val previous = savedGame(id)
+        val editor = prefs.edit().putLong("activePlayer", id).putString("p:$id:current", next.record().encode())
+        if (previous != null && previous.moves.isNotEmpty()) {
+            editor.putString("p:$id:game:${previous.started}", previous.encode())
+        }
+        active = id
         editor.apply()
     }
-    fun games() = prefs.all.entries.filter { it.key.startsWith("${prefix}game:") }
-        .map { Record.decode(it.value as String) }.sortedByDescending { it.started }
-
-    fun progress(date: LocalDate) = prefs.getString("${prefix}puzzle:$date", null)?.let(Attempt::decode) ?: Attempt()
-    fun save(date: LocalDate, attempt: Attempt) {
-        prefs.edit().putString("${prefix}puzzle:$date", attempt.encode()).apply()
+    fun games(): List<SavedGame> {
+        val keyPrefix = "${prefix}game:"
+        return prefs.all.mapNotNull { (key, value) ->
+            if (key.startsWith(keyPrefix)) SavedGame(key.substring(keyPrefix.length).toLong(), value as String)
+            else null
+        }.sortedByDescending { it.started }
     }
-    fun history() = prefs.all.entries.filter { it.key.startsWith("${prefix}puzzle:") }.map {
-        LocalDate.parse(it.key.substringAfterLast(':')) to Attempt.decode(it.value as String)
-    }.sortedByDescending { it.first }
+
+    fun limit(key: String, id: Long = active) = prefs.getInt("p:$id:limit:$key", -1)
+    fun setLimits(undo: Int, daily: Int) {
+        prefs.edit().putInt("${prefix}limit:undo", undo).putInt("${prefix}limit:daily", daily).apply()
+    }
+    fun dailyFull(id: Long, date: LocalDate): Boolean {
+        val limit = limit("daily", id)
+        return limit >= 0 && prefs.getInt("p:$id:played:$date", 0) >= limit
+    }
+    fun hasStarted(match: Match) = prefs.contains("${prefix}started:${match.started}")
+    fun countGame(match: Match, date: LocalDate) {
+        val key = "${prefix}played:$date"
+        prefs.edit().putBoolean("${prefix}started:${match.started}", true)
+            .putInt(key, prefs.getInt(key, 0) + 1)
+            .putString("${prefix}current", match.record().encode()).apply()
+    }
+    fun canUndo(match: Match): Boolean {
+        val limit = limit("undo")
+        return limit < 0 || prefs.getInt("${prefix}undo:${match.started}", 0) < limit
+    }
+    fun countUndo(match: Match) {
+        val key = "${prefix}undo:${match.started}"
+        prefs.edit().putInt(key, prefs.getInt(key, 0) + 1)
+            .putString("${prefix}current", match.record().encode()).apply()
+    }
+
+    // Everyone on this device gets the same daily problem, starting at the first lesson.
+    fun dailyNumber(date: LocalDate): Int {
+        val start = prefs.getLong("bookStart", Long.MIN_VALUE)
+        if (start != Long.MIN_VALUE) return LifePuzzle.index(LocalDate.ofEpochDay(start), date)
+        prefs.edit().putLong("bookStart", date.toEpochDay()).apply()
+        return 0
+    }
+
+    fun progress(date: LocalDate) = prefs.getString("${prefix}puzzle:$date", null)?.let(Attempt::decode)
+    fun practice(number: Int) = prefs.getString("${prefix}practice:$number", null)?.let(Attempt::decode)
+    fun save(date: LocalDate?, attempt: Attempt) {
+        val key = if (date == null) "practice:${attempt.number}" else "puzzle:$date"
+        prefs.edit().putString(prefix + key, attempt.encode()).apply()
+    }
+    fun history(reviewOnly: Boolean): List<Pair<LocalDate?, Attempt>> {
+        val daily = "${prefix}puzzle:"
+        val practice = "${prefix}practice:"
+        return prefs.all.mapNotNull { (key, value) ->
+            if (!key.startsWith(daily) && !key.startsWith(practice)) return@mapNotNull null
+            val attempt = Attempt.decode(value as String)
+            if (reviewOnly && !attempt.needsReview) return@mapNotNull null
+            val date = if (key.startsWith(daily)) LocalDate.parse(key.substring(daily.length)) else null
+            date to attempt
+        }.sortedWith(compareByDescending<Pair<LocalDate?, Attempt>> { it.first }.thenBy { it.second.number })
+    }
+}
+
+// Opening the library doesn't need to decode every move in every game.
+internal class SavedGame(val started: Long, private val encoded: String) {
+    fun record() = Record.decode(encoded)
+    fun summary(date: String): String {
+        val fields = encoded.split('|')
+        val state = if (fields[3] == Stage.RESULT.name) "已結算" else "未完局"
+        val handicap = fields.getOrNull(6)?.takeUnless { it == "0" }?.let { " · 讓 $it 子" }.orEmpty()
+        val moves = if (fields[4].isEmpty()) 0 else fields[4].count { it == ',' } + 1
+        return "$date　$state\n${fields[1]} 路 · ${Rival.valueOf(fields[2]).title}$handicap · $moves 手"
+    }
 }
 
 internal data class Attempt(val first: Boolean? = null, val hinted: Boolean = false, val solved: Boolean = false,
-                            val needsReview: Boolean = false) {
+                            val needsReview: Boolean = false, val number: Int = -1) {
     fun hint() = copy(hinted = true, needsReview = true)
     fun answer(correct: Boolean, usedHint: Boolean = false) =
         copy(first = first ?: correct, solved = solved || correct, needsReview = !correct || usedHint)
-    fun encode() = "${first ?: ""}|$hinted|$solved|$needsReview"
+    fun encode() = "${first ?: ""}|$hinted|$solved|$needsReview|$number"
     companion object {
         fun decode(text: String): Attempt {
             val fields = text.split('|')
-            return Attempt(fields[0].toBooleanStrictOrNull(), fields[1].toBoolean(), fields[2].toBoolean(), fields[3].toBoolean())
+            return Attempt(fields[0].toBooleanStrictOrNull(), fields[1].toBoolean(), fields[2].toBoolean(),
+                fields[3].toBoolean(), fields.getOrNull(4)?.toInt() ?: -1)
         }
-    }
-}
-
-/** Original three-point eye-space drills: straight and bent shapes, with both colors to play. */
-internal class LifePuzzle private constructor(val number: Int) {
-    val size = 13
-    val live = number % 2 == 0
-    val title get() = if (live) "黑先：讓標記的黑棋做活" else "白先：吃掉標記的黑棋"
-    private val layout = number / 2
-    private val bent = layout % 2 != 0
-    private val vertical = layout % 4 >= 2
-    private val x = 2 + layout % 3 * 2
-    private val y = 2 + layout / 3
-    private fun point(a: Int, b: Int) = if (vertical) (y + a) * size + x + b else (y + b) * size + x + a
-    val answer = point(1, 1)
-    val ends = intArrayOf(point(0, 1), if (bent) point(1, 2) else point(2, 1))
-    private val width = if (bent) 4 else 5
-    private val height = if (bent) 4 else 3
-    val window = BoardWindow.around(size, point(-2, -1), point(width - 1, height))
-    val target = buildSet {
-        for (b in 0 until height) for (a in -1 until width - 1) {
-            val p = point(a, b)
-            if (p != answer && p !in ends) add(p)
-        }
-    }
-
-    fun board(): Game {
-        val stones = IntArray(size * size)
-        for (p in target) stones[p] = 1
-        for (a in -1 until width - 1) {
-            stones[point(a, -1)] = 2
-            stones[point(a, height)] = 2
-        }
-        for (b in 0 until height) {
-            stones[point(-2, b)] = 2
-            stones[point(width - 1, b)] = 2
-        }
-        return Game(size, setup = stones, whiteFirst = !live)
-    }
-
-    fun line(move: Int): List<Int> {
-        val other = if (move == ends[0]) ends[1] else ends[0]
-        return if (move == answer) {
-            if (live) listOf(move, -1) else listOf(move, ends[0], ends[1])
-        } else if (live) listOf(move, answer, other, answer)
-        else listOf(move, answer)
-    }
-
-    fun explanation(correct: Boolean) = when {
-        correct && live -> "中間一手把空間分成兩眼；白棋不能填任何一眼。"
-        correct -> "白先佔中間，黑棋無法分成兩眼；白填最後一口氣就吃掉整串。"
-        live -> "黑沒有先分成兩眼，白搶到中間，再填最後一口氣就能吃黑。"
-        else -> "白沒有先佔中間，黑可以反吃入侵的白棋，做出兩眼。"
-    }
-
-    companion object {
-        const val COUNT = 30
-        fun forDate(date: LocalDate) = LifePuzzle(Math.floorMod(date.toEpochDay(), COUNT.toLong()).toInt())
     }
 }
 
@@ -133,13 +141,14 @@ internal data class CaptureLesson(val ply: Int, val point: Int, val stones: Set<
     companion object {
         fun from(record: Record): CaptureLesson? {
             val game = Game(record.size, record.handicap)
+            val learner = if (record.playWhite && record.rival != Rival.PAIR) 2 else 1
             var best: CaptureLesson? = null
             for ((i, p) in record.moves.withIndex()) {
                 val before = game.board
                 val color = game.turn
                 check(game.play(p))
-                if (color != 2 || p < 0) continue
-                val captured = before.indices.filter { before[it] == 1 && game.board[it] == 0 }
+                if (color == learner || p < 0) continue
+                val captured = before.indices.filter { before[it] == learner && game.board[it] == 0 }
                 if (captured.size > (best?.stones?.size ?: 0)) best = CaptureLesson(i, p, captured.toSet())
             }
             return best

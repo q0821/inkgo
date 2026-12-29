@@ -321,6 +321,8 @@ class BoardView(context: Context) : View(context) {
     private fun describe(p: Int) = buildString {
         append("第 ${p / size + 1} 橫線，第 ${p % size + 1} 直線，")
         append(when (stones[p]) { 1 -> "黑子"; 2 -> "白子"; else -> "空點" })
+        if (p in targets && stones[p] != 0) append("，目標棋子")
+        if (p == focusPoint) append("，標記落子點")
         if (p == last) append("，最後一手")
         if (dead[p]) append("，死子")
         if (territory[p] == 1) append("，黑地")
@@ -389,11 +391,7 @@ class BoardView(context: Context) : View(context) {
             node.isVisibleToUser = isShown && step > 0f
             node.packageName = context.packageName
             node.className = "android.view.View"
-            node.contentDescription = buildString {
-                append(describe(p))
-                if (p in targets && stones[p] != 0) append("，目標棋子")
-                if (p == focusPoint) append("，標記落子點")
-            }
+            node.contentDescription = describe(p)
             node.collectionItemInfo = AccessibilityNodeInfo.CollectionItemInfo.obtain(
                 row - visible.top, 1, column - visible.left, 1, false
             )

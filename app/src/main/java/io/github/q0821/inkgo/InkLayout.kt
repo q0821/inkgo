@@ -11,13 +11,18 @@ import android.graphics.drawable.StateListDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.ScrollView
 import kotlin.math.roundToInt
 
 class InkLayout(context: Context) : LinearLayout(context) {
-    private val compact = resources.configuration.screenWidthDp < 500
+    private val landscape = resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
+    private val compact = landscape || resources.configuration.screenWidthDp < 500
+    private val controls = if (landscape) LinearLayout(context).apply { orientation = VERTICAL } else this
     private val largeText = resources.configuration.fontScale > 1.25f
     private val gutter = if (compact) 5 else 15
     private fun dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
@@ -46,7 +51,7 @@ class InkLayout(context: Context) : LinearLayout(context) {
     private fun row(height: Int, inset: Int = gutter) = LinearLayout(context).also {
         it.gravity = Gravity.CENTER_VERTICAL
         it.setPadding(dp(inset), 0, dp(inset), 0)
-        addView(it, LayoutParams(LayoutParams.MATCH_PARENT, dp(height)))
+        controls.addView(it, LayoutParams(LayoutParams.MATCH_PARENT, dp(height)))
     }
 
     private fun LinearLayout.cell(view: View, weight: Float = 1f, inset: Int = 0) {
@@ -82,7 +87,10 @@ class InkLayout(context: Context) : LinearLayout(context) {
             setTextColor(keyColors)
             background = StateListDrawable().apply {
                 if (outlined) addState(intArrayOf(-android.R.attr.state_enabled), box(Color.WHITE, Color.LTGRAY))
+                addState(intArrayOf(android.R.attr.state_selected, android.R.attr.state_focused),
+                    box(Color.BLACK, Color.WHITE).apply { setStroke(dp(3), Color.GRAY) })
                 addState(intArrayOf(android.R.attr.state_selected), box(Color.BLACK, Color.BLACK))
+                addState(intArrayOf(android.R.attr.state_pressed), box(Color.LTGRAY, Color.BLACK))
                 addState(intArrayOf(android.R.attr.state_focused), box(Color.WHITE, Color.BLACK).apply { setStroke(dp(3), Color.BLACK) })
                 if (outlined) addState(intArrayOf(), box(Color.WHITE, Color.BLACK))
             }
@@ -135,21 +143,42 @@ class InkLayout(context: Context) : LinearLayout(context) {
     private val count = label(16)
     private val white = player(false)
     private val status = label(20, true, flexible = true)
-    private val hint = label(14, flexible = true)
+    private val hint = label(15, flexible = true).apply {
+        maxLines = 2
+        setPadding(dp(8), 0, dp(8), 0)
+    }
     private val keys = List(4) { Key(true) }
-    val players: Button = Key(false)
-    val daily: Button = Key(false).apply { text = "每日死活" }
+    val players: Button = Key(false).apply {
+        symbol(R.drawable.pick, true)
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    val daily: Button = Key(false).apply {
+        text = "每日死活"
+        symbol(R.drawable.pick, true)
+    }
     private val prompt = label(20, true, flexible = true).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val learningRow: LinearLayout
+    private val statsRow: LinearLayout
+    private val studyInfo = label(16, flexible = true).apply {
+        visibility = GONE
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    val brand = label(if (compact) 21 else 28, true)
 
     init {
-        orientation = VERTICAL
+        orientation = if (landscape) HORIZONTAL else VERTICAL
         setBackgroundColor(Color.WHITE)
         setPadding(dp(6), dp(6), dp(6), dp(5))
+        if (landscape) {
+            addView(board, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            val panel = ScrollView(context).apply { addView(controls) }
+            val panelWidth = (resources.configuration.screenWidthDp * 0.46f).roundToInt().coerceIn(276, 440)
+            addView(panel, LayoutParams(dp(panelWidth), LayoutParams.MATCH_PARENT))
+        }
         row(53).apply {
-            cell(label(if (compact) 21 else 28, true).apply {
+            cell(brand.apply {
                 text = "墨棋"
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 letterSpacing = 0.09f
@@ -163,7 +192,7 @@ class InkLayout(context: Context) : LinearLayout(context) {
             cell(rivalKey, 1.22f, 4)
             cell(recordKey, 1f, 4)
         }
-        addView(View(context).apply { setBackgroundColor(Color.BLACK) }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
+        controls.addView(View(context).apply { setBackgroundColor(Color.BLACK) }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
             setMargins(dp(gutter), 0, dp(gutter), 0)
         })
         learningRow = row(48).apply {
@@ -171,16 +200,36 @@ class InkLayout(context: Context) : LinearLayout(context) {
             cell(daily)
             cell(prompt, 2f)
         }
-        row(36).apply {
+        statsRow = row(36).apply {
             cell(black)
             cell(count)
             cell(white)
         }
-        addView(board, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        controls.addView(studyInfo, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
+        if (!landscape) addView(board, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        addView(status, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+        controls.addView(status, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
         row(52, gutter - 4).apply { keys.forEach { cell(it, 1f, 4) } }
-        addView(hint, LayoutParams(LayoutParams.MATCH_PARENT, dp(34)))
+        controls.addView(hint, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (largeText) 62 else 46)))
+    }
+
+    // Let the dialog recycle variable-height rows instead of clipping two lines to 48 dp.
+    internal fun rows(size: Int, label: (Int) -> String) = object : BaseAdapter() {
+        override fun getCount() = size
+        override fun getItem(position: Int) = label(position)
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView as? TextView ?: TextView(parent.context).apply {
+                setTextColor(Color.BLACK)
+                textSize = 16f
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = dp(48)
+                setPadding(dp(24), dp(10), dp(24), dp(10))
+                setLineSpacing(dp(3).toFloat(), 1f)
+            }
+            row.showText(getItem(position))
+            return row
+        }
     }
 
     private var displayedSize = 0
@@ -188,6 +237,8 @@ class InkLayout(context: Context) : LinearLayout(context) {
     private var reviewing = false
 
     fun header(size: Int, rival: Rival, review: Boolean) {
+        statsRow.visibility = VISIBLE
+        studyInfo.visibility = GONE
         if (displayedSize != size || reviewing != review) {
             sizeKey.showText("$size 路")
             sizeKey.contentDescription = if (review) "覆盤棋盤，$size 路" else "棋盤，$size 路"
@@ -207,9 +258,34 @@ class InkLayout(context: Context) : LinearLayout(context) {
         }
     }
 
+    internal fun study(level: String, number: Int, title: String, source: String, name: String, progress: String) {
+        if (!reviewing || displayedSize != 0) {
+            reviewing = true
+            displayedSize = 0
+            displayedRival = null
+            sizeKey.symbol(0)
+            rivalKey.symbol(0)
+            sizeKey.isEnabled = false
+            rivalKey.isEnabled = false
+            sizeKey.contentDescription = null
+            rivalKey.contentDescription = null
+            recordKey.isEnabled = true
+            recordKey.text = "返回"
+            recordKey.symbol(0)
+            statsRow.visibility = GONE
+            studyInfo.visibility = VISIBLE
+        }
+        sizeKey.showText(level)
+        rivalKey.showText("第 $number 題")
+        studyInfo.showText("$source　$progress")
+        learning(name, false, title)
+    }
+
     fun learning(name: String, enabled: Boolean, question: String? = null, visible: Boolean = true) {
-        players.showText(name)
-        players.contentDescription = "切換本機玩家：$name"
+        if (players.text != name) {
+            players.showText(name)
+            players.contentDescription = "切換本機玩家：$name"
+        }
         players.isEnabled = enabled
         daily.isEnabled = enabled
         learningRow.visibility = if (visible) VISIBLE else GONE
@@ -236,8 +312,8 @@ class InkLayout(context: Context) : LinearLayout(context) {
             key.visibility = if (item == null) GONE else VISIBLE
             key.action = item?.second
             if (item != null) {
-                if (key.text != item.first) {
-                    key.text = item.first
+                if (key.text != item.first || key.isSelected != (index == primary)) {
+                    key.showText(item.first)
                     key.symbol(when (item.first) {
                         "悔棋" -> R.drawable.undo
                         "虛手" -> R.drawable.pass
@@ -246,7 +322,7 @@ class InkLayout(context: Context) : LinearLayout(context) {
                         else -> 0
                     })
                 }
-                key.isSelected = index == primary
+                key.isSelected = index == primary && item.second != null
                 key.isEnabled = item.second != null
             }
         }

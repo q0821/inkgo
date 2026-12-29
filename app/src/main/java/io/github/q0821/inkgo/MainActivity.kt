@@ -6,7 +6,13 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
 import android.widget.Toast
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -15,6 +21,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
+private const val DAILY_LIMIT_MESSAGE = "今天不能再開新局囉，明天再來一盤吧！"
 class MainActivity : Activity() {
     private val players by lazy { Players(getSharedPreferences("games", MODE_PRIVATE)) }
     private val gnu by lazy { GnuGo(applicationInfo.nativeLibraryDir) }
@@ -28,15 +35,17 @@ class MainActivity : Activity() {
     private var lesson: CaptureLesson? = null
     private var trial: Game? = null
     private var trialFeedback: String? = null
-    private var puzzleDate: LocalDate? = null
-    private var puzzle: LifePuzzle? = null
-    private var puzzleBoard: Game? = null
-    private var puzzleLine = emptyList<Int>()
-    private var puzzleHint = false
-    private var puzzleStatus: String? = null
+    private val study by lazy {
+        Study(ui, players) {
+            ui.library.setOnClickListener { library() }
+            draw()
+        }
+    }
     private var exporting: String? = null
     private val game get() = match.game
     private val sizes = listOf(9, 13, 19)
+    private var brandTaps = 0
+    private var lastBrandTap = 0L
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -45,11 +54,11 @@ class MainActivity : Activity() {
         ui = InkLayout(this)
         setContentView(ui)
         ui.board.onPoint = { p ->
-            if (puzzle != null) answerPuzzle(p)
+            if (study.active) study.answer(p)
             else if (trial != null) tryLesson(p)
             else when (match.stage) {
                 Stage.PLAY -> play(p)
-                Stage.COUNT -> { match.mark(p); update() }
+                Stage.COUNT -> if (game.board[p] != 0) { match.mark(p); update() }
                 Stage.RESULT -> Unit
             }
         }
@@ -57,8 +66,29 @@ class MainActivity : Activity() {
         ui.rivalMenu.setOnClickListener { selectRival() }
         ui.library.setOnClickListener { library() }
         ui.players.setOnClickListener { selectPlayer() }
-        ui.daily.setOnClickListener { learningMenu() }
-        update()
+        ui.daily.setOnClickListener { study.showMenu() }
+        ui.brand.setOnClickListener {
+            val now = android.os.SystemClock.uptimeMillis()
+            brandTaps = if (now - lastBrandTap > 1500) 1 else brandTaps + 1
+            lastBrandTap = now
+            if (brandTaps == 7) {
+                brandTaps = 0
+                showLimits()
+            }
+        }
+        when {
+            state?.containsKey("problem") == true -> study.restore(state)
+            state?.containsKey("review") == true -> {
+                val record = Record.decode(requireNotNull(state.getString("review")))
+                openReview(record, if (state.getBoolean("lesson")) CaptureLesson.from(record) else null)
+                seek(state.getInt("cursor") - requireNotNull(replay).moves.size)
+                if (state.getBoolean("trial")) {
+                    beginTrial()
+                    state.getInt("tried", -1).takeIf { it >= 0 }?.let(::tryLesson)
+                }
+            }
+            else -> update()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -86,31 +116,166 @@ class MainActivity : Activity() {
             }.setNegativeButton("取消", null).show()
     }
 
-    private fun newGame(size: Int) {
-        val options = listOf(0) + (2..9)
-        var handicap = game.handicap
-        AlertDialog.Builder(this).setTitle("$size 路新局 · 選擇讓子")
-            .setSingleChoiceItems(options.map { if (it == 0) "不讓子 · 黑棋先下" else "讓 $it 子 · 白棋先下" }
-                .toTypedArray(), options.indexOf(handicap)) { _, i -> handicap = options[i] }
-            .setPositiveButton("開始新局") { _, _ ->
-                val previous = match.record()
-                match = Match(size, match.rival, handicap = handicap)
-                players.archive(previous, match)
-                update()
-            }.setNegativeButton("取消", null).show()
+    private fun showLimits() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val inset = (resources.displayMetrics.density * 24).toInt()
+            setPadding(inset, 0, inset, 0)
+        }
+        fun field(label: String, key: String): EditText {
+            val field = EditText(this).apply {
+                id = View.generateViewId()
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                hint = "留空＝不限"
+                val limit = players.limit(key)
+                if (limit >= 0) setText(limit.toString())
+            }
+            form.addView(TextView(this).apply { text = label; labelFor = field.id })
+            form.addView(field)
+            return field
+        }
+        val undo = field("每盤最多悔棋幾次（0＝不允許）", "undo")
+        val daily = field("每天最多下幾盤（0＝不允許）", "daily")
+        val dialog = AlertDialog.Builder(this).setTitle("玩家限制 · ${players.name}")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton("儲存", null).setNegativeButton("取消", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            fun value(field: EditText): Int? {
+                val text = field.text.toString().trim()
+                if (text.isEmpty()) return -1
+                return text.toIntOrNull()?.takeIf { it >= 0 }.also {
+                    if (it == null) field.error = "請輸入非負整數，或留空"
+                }
+            }
+            val undoLimit = value(undo) ?: return@setOnClickListener
+            val dailyLimit = value(daily) ?: return@setOnClickListener
+            players.setLimits(undoLimit, dailyLimit)
+            dialog.dismiss()
+            if (review == null && !study.active) draw()
+        }
+    }
+
+    private fun newGame(requestedSize: Int? = null) {
+        val profiles = players.names
+        val rivals = Rival.values()
+        val handicaps = listOf(0) + (2..9)
+        fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        fun field(title: String, options: List<String>): Pair<LinearLayout, Spinner> {
+            val spinner = Spinner(this).apply {
+                id = View.generateViewId()
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, options).apply {
+                    setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+                }
+                minimumHeight = dp(48)
+            }
+            val row = LinearLayout(this).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = title
+                    textSize = 16f
+                    labelFor = spinner.id
+                }, LinearLayout.LayoutParams(dp(64), -2))
+                addView(spinner, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            form.addView(row)
+            return row to spinner
+        }
+        val (_, player) = field("玩家", profiles.map { it.second })
+        val (_, size) = field("路數", sizes.map { "$it 路" })
+        val (_, difficulty) = field("難度", rivals.map { it.title })
+        val (_, handicap) = field("讓子", handicaps.map { if (it == 0) "不讓子" else "讓 $it 子" })
+        val (colorRow, color) = field("執色", listOf("執黑", "執白"))
+        val summary = TextView(this).apply {
+            textSize = 14f
+            setPadding(0, dp(8), 0, 0)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        form.addView(summary)
+        var selected = profiles.indexOfFirst { it.first == players.active }
+        var previous = players.savedGame(profiles[selected].first)
+        fun defaults(overrideSize: Int? = null) {
+            size.setSelection(sizes.indexOf(overrideSize ?: previous?.size ?: 13))
+            difficulty.setSelection(previous?.rival?.ordinal ?: Rival.FIRST.ordinal)
+            handicap.setSelection(handicaps.indexOf(previous?.handicap ?: 0))
+            color.setSelection(if (previous?.playWhite == true) 1 else 0)
+        }
+        fun describeOpening() {
+            val pair = rivals[difficulty.selectedItemPosition] == Rival.PAIR
+            val white = color.selectedItemPosition == 1
+            val stones = handicaps[handicap.selectedItemPosition]
+            colorRow.visibility = if (pair) View.GONE else View.VISIBLE
+            val opening = if (stones == 0) when {
+                pair -> "黑棋先下。"
+                white -> "你執白，對手執黑先下。"
+                else -> "你執黑，先下第一手。"
+            } else when {
+                pair -> "黑棋先擺 $stones 子，白棋先下第一手。"
+                white -> "對手執黑，先擺 $stones 子；你執白，先下第一手。"
+                else -> "你執黑，先擺 $stones 子；白棋先下第一手。"
+            }
+            val detail = rivals[difficulty.selectedItemPosition].detail
+            val archive = if (previous?.moves?.isNotEmpty() == true) "\n原局會保留在這位玩家的棋譜。" else ""
+            summary.text = "$detail\n$opening$archive"
+        }
+        player.setSelection(selected)
+        defaults(requestedSize)
+        val listener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
+                if (parent === player && position != selected) {
+                    selected = position
+                    previous = players.savedGame(profiles[selected].first)
+                    defaults()
+                }
+                describeOpening()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>) = Unit
+        }
+        for (spinner in listOf(player, difficulty, handicap, color)) spinner.onItemSelectedListener = listener
+        describeOpening()
+        val dialog = AlertDialog.Builder(this).setTitle("新局設定")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton("開始新局", null).setNegativeButton("取消", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val id = profiles[player.selectedItemPosition].first
+            if (players.dailyFull(id, LocalDate.now())) {
+                summary.text = DAILY_LIMIT_MESSAGE
+                summary.post { summary.requestRectangleOnScreen(android.graphics.Rect(0, 0, summary.width, summary.height)) }
+                return@setOnClickListener
+            }
+            val rival = rivals[difficulty.selectedItemPosition]
+            val next = Match(sizes[size.selectedItemPosition], rival,
+                handicap = handicaps[handicap.selectedItemPosition],
+                playWhite = rival != Rival.PAIR && color.selectedItemPosition == 1)
+            generation++
+            players.startGame(id, next)
+            match = next
+            dialog.dismiss()
+            update(saved = true)
+        }
     }
 
     private fun play(point: Int) {
         if (thinking || review != null) return
-        if (!match.play(point)) {
-            ui.message("${coordinate(point, game.size)} 不能落子", if (game.board[point] != 0) "此處已有棋子" else "不能自殺或重複先前的盤面")
+        val date = LocalDate.now()
+        val first = !match.hasHumanTurn && !players.hasStarted(match)
+        if (first && players.dailyFull(players.active, date)) {
+            ui.message(DAILY_LIMIT_MESSAGE, "還可以覆盤，或試試每日死活。")
             return
         }
-        update()
+        if (!match.play(point)) {
+            ui.message("${coordinate(point, game.size)} 不能落子", if (point >= 0 && game.board[point] != 0) "此處已有棋子" else "不能自殺或重複先前的盤面")
+            return
+        }
+        if (first) players.countGame(match, date)
+        update(saved = first)
     }
 
-    private fun update() {
-        players.save(match)
+    private fun update(saved: Boolean = false) {
+        if (!saved) players.save(match)
         thinking = match.computerTurn
         draw()
         if (!thinking) return
@@ -146,10 +311,16 @@ class MainActivity : Activity() {
     }
 
     private fun undo() {
+        if (!match.canUndo) return
+        if (!players.canUndo(match)) {
+            ui.message("這盤的悔棋用完啦，下一手再想想看！", "棋局沒有變動。")
+            return
+        }
         generation++
         if (thinking) gnu.stop()
         match.undo()
-        update()
+        players.countUndo(match)
+        update(saved = true)
     }
 
     private fun draw() {
@@ -168,10 +339,13 @@ class MainActivity : Activity() {
             if (stage == Stage.RESULT) {
                 ui.message(score.result(), "$totals　死子 ${match.dead.size} 顆")
                 val record = match.record()
-                val highlight = CaptureLesson.from(record)
-                ui.actions("重新算地" to { match.count(); update() }, "覆盤" to { openReview(record) },
-                    "看一手" to highlight?.let { step -> { openReview(record, step) } },
-                    "新局" to { newGame(game.size) }, primary = 2)
+                val hasLesson = game.captures[if (match.playWhite && match.rival != Rival.PAIR) 1 else 2] > 0
+                val recount = "重新算地" to { match.count(); update() }
+                val replay = "覆盤" to { openReview(record) }
+                val start = "新局" to { newGame() }
+                if (hasLesson) {
+                    ui.actions(recount, replay, "看一手" to { openReview(record, CaptureLesson.from(record)) }, start, primary = 2)
+                } else ui.actions(recount, replay, start, primary = 1)
             } else {
                 ui.message(totals, "自動估算，叉號為死子。點棋串修正，目前 ${match.dead.size} 顆。")
                 ui.actions("續弈" to { match.resume(); update() }, "判勝負" to { match.confirm(); update() }, primary = 1)
@@ -180,24 +354,20 @@ class MainActivity : Activity() {
         }
         val last = game.moves.lastOrNull()?.let { (if (game.turn == 2) "黑" else "白") + " ${coordinate(it, game.size)}　" }.orEmpty()
         val who = if (game.turn == 1) "輪到黑棋" else "輪到白棋"
-        val help = if (game.handicap > 0) {
-            val player = if (match.rival == Rival.PAIR) "" else "你執黑。"
-            "${player}讓 ${game.handicap} 子，白貼 ${game.komi} 目。虛手＝不落子，連續兩次即結算。"
-        } else when (match.rival) {
-            Rival.FIRST -> "你執黑。虛手＝這手不落子；白棋也會虛手並結算。"
-            Rival.PAIR -> "虛手＝這手不落子；雙方連續虛手即結算。"
-            else -> "你執黑，白貼 ${game.komi} 目。虛手＝不落子，連續兩次即結算。"
-        }
+        val side = if (match.playWhite) "白" else "黑"
+        val player = if (match.rival == Rival.PAIR) "" else "你執$side。"
+        val handicap = if (game.handicap > 0) "黑先擺 ${game.handicap} 子，" else ""
+        val help = "$player${handicap}白貼 ${game.komi} 目。虛手＝不落子，連續兩次即結算。"
         ui.message(last + if (thinking) "${match.rival.title} 思考中" else who, help)
         val undoAction = if (match.canUndo) ::undo else null
         if (match.computerTurn && !thinking) {
-            ui.actions("悔棋" to undoAction, "重試" to ::update, "新局" to { newGame(game.size) })
+            ui.actions("悔棋" to undoAction, "重試" to { update(saved = true) }, "新局" to { newGame() }, primary = 1)
             return
         }
         ui.actions("悔棋" to undoAction,
             "虛手" to if (thinking) null else { -> play(-1) },
             "算地" to if (thinking || 1 !in game.board || 2 !in game.board) null else { -> match.count(); update() },
-            "新局" to if (thinking) null else { -> newGame(game.size) })
+            "新局" to if (thinking) null else { -> newGame() }, primary = if (!thinking && turns == 0) 3 else -1)
     }
 
     private fun selectPlayer() {
@@ -214,6 +384,7 @@ class MainActivity : Activity() {
     private fun editPlayer(add: Boolean) {
         val name = EditText(this).apply {
             hint = "玩家名稱"
+            contentDescription = "玩家名稱"
             setSingleLine(true)
             if (!add) setText(players.name)
         }
@@ -223,6 +394,8 @@ class MainActivity : Activity() {
             val text = name.text.toString().trim()
             if (text.isEmpty()) {
                 name.error = "請輸入名稱"
+            } else if (players.names.any { (id, existing) -> (add || id != players.active) && existing == text }) {
+                name.error = "這個名字有人用了，換個名字吧。"
             } else {
                 if (add) switchPlayer(players.add(text))
                 else { players.rename(text); draw() }
@@ -239,118 +412,18 @@ class MainActivity : Activity() {
         update()
     }
 
-    private fun learningMenu() {
-        val today = LocalDate.now()
-        val progress = players.progress(today)
-        val state = when {
-            progress.solved -> "已解答"
-            progress.first != null || progress.hinted -> "練習中"
-            else -> "未開始"
-        }
-        AlertDialog.Builder(this).setTitle("每日死活 · ${players.name}")
-            .setItems(arrayOf("今日一題 · $state", "練習紀錄", "再練一次")) { _, i ->
-                if (i == 0) openPuzzle(today) else puzzleHistory(reviewOnly = i == 2)
-            }.setNegativeButton("返回", null).show()
-    }
-
-    private fun puzzleHistory(reviewOnly: Boolean) {
-        val entries = players.history().filter { !reviewOnly || it.second.needsReview }
-        val builder = AlertDialog.Builder(this).setTitle(if (reviewOnly) "再練一次" else "練習紀錄")
-            .setNegativeButton("返回", null)
-        if (entries.isEmpty()) builder.setMessage(if (reviewOnly) "沒有待複習的題目。" else "還沒有練習紀錄。")
-        else builder.setItems(entries.map { (date, progress) ->
-            val first = when (progress.first) {
-                true -> "一次答對"
-                false -> "第一次答錯"
-                null -> "尚未作答"
-            }
-            "$date　$first${if (progress.hinted) "・用過提示" else ""}${if (progress.solved) "・已解答" else ""}"
-        }.toTypedArray()) { _, i -> openPuzzle(entries[i].first) }
-        builder.show()
-    }
-
-    private fun openPuzzle(date: LocalDate) {
-        puzzleDate = date
-        puzzle = LifePuzzle.forDate(date)
-        puzzleBoard = puzzle!!.board()
-        puzzleLine = emptyList()
-        puzzleHint = false
-        puzzleStatus = null
-        ui.sizeMenu.isEnabled = false
-        ui.rivalMenu.isEnabled = false
-        ui.library.isEnabled = true
-        ui.library.setOnClickListener { closePuzzle() }
-        drawPuzzle()
-    }
-
-    private fun answerPuzzle(point: Int) {
-        val question = puzzle ?: return
-        val board = puzzleBoard ?: return
-        if (puzzleLine.isNotEmpty()) return
-        if (point != question.answer && point !in question.ends) {
-            puzzleStatus = "請在圈起的棋串內落子。"
-        } else {
-            check(board.play(point))
-            val correct = point == question.answer
-            val date = requireNotNull(puzzleDate)
-            players.save(date, players.progress(date).answer(correct, usedHint = puzzleHint))
-            puzzleLine = question.line(point)
-            puzzleStatus = if (correct) "答對了" else "這手不行"
-            puzzleHint = false
-        }
-        drawPuzzle()
-    }
-
-    private fun drawPuzzle() {
-        val question = requireNotNull(puzzle)
-        val board = requireNotNull(puzzleBoard)
-        val date = requireNotNull(puzzleDate)
-        val answered = puzzleLine.isNotEmpty()
-        ui.header(board.size, match.rival, review = true)
-        ui.learning(players.name, false, question.title)
-        ui.stats(board, null, "${date.monthValue}/${date.dayOfMonth}・第 ${question.number + 1} 題")
-        ui.board.render(board, null, emptySet(), !answered, question.target,
-            focusPoint = if (puzzleHint) question.answer else -1, window = question.window)
-        val detail = if (answered) question.explanation(puzzleLine.first() == question.answer)
-            else if (puzzleHint) "想想中間一點：落子後會留下幾個眼？"
-            else "圈起的是目標棋串，請在它的空間內選一點。"
-        ui.message(puzzleStatus ?: if (players.progress(date).solved) "已完成・可再練" else "開始作答", detail)
-        if (answered) {
-            val hasNext = board.moves.size < puzzleLine.size
-            ui.actions("重練" to { openPuzzle(date) }, "看下一手" to if (hasNext) { ->
-                val next = puzzleLine[board.moves.size]
-                val who = if (board.turn == 1) "黑" else "白"
-                check(board.play(next))
-                puzzleStatus = "$who ${coordinate(next, board.size)}"
-                drawPuzzle()
-            } else null, "返回" to ::closePuzzle, primary = if (hasNext) 1 else -1)
-        } else {
-            ui.actions("提示" to {
-                players.save(date, players.progress(date).hint())
-                puzzleHint = true
-                drawPuzzle()
-            }, "返回" to ::closePuzzle)
-        }
-    }
-
-    private fun closePuzzle() {
-        puzzle = null
-        puzzleBoard = null
-        puzzleDate = null
-        ui.library.setOnClickListener { library() }
-        draw()
-    }
-
     private fun library() {
-        val all = listOf(match.record()) + players.games()
-        val format = SimpleDateFormat("MM/dd HH:mm", Locale.TAIWAN)
-        val items = all.mapIndexed { i, r ->
-            val whenPlayed = if (i == 0) "目前棋局" else format.format(Date(r.started))
-            val handicap = if (r.handicap == 0) "" else "讓 ${r.handicap} 子　"
-            "$whenPlayed　${r.size} 路　${r.rival.title}　$handicap${r.moves.size} 手"
+        val all = players.games()
+        val format = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN)
+        val items = ui.rows(all.size + 1) { i ->
+            if (i == 0) "目前棋局　${game.size} 路 · ${game.moves.size} 手"
+            else {
+                val item = all[i - 1]
+                item.summary(format.format(Date(item.started)))
+            }
         }
-        AlertDialog.Builder(this).setTitle("棋譜 · 選擇一局覆盤")
-            .setItems(items.toTypedArray()) { _, i -> openReview(all[i]) }
+        AlertDialog.Builder(this).setTitle("棋譜 · ${players.name}")
+            .setAdapter(items) { _, i -> openReview(if (i == 0) match.record() else all[i - 1].record()) }
             .setNeutralButton("關於墨棋") { _, _ -> about() }.setNegativeButton("返回", null).show()
     }
 
@@ -378,9 +451,11 @@ class MainActivity : Activity() {
             val before = cursor == step.ply
             ui.board.render(board, null, emptySet(), false, if (before) step.stones else emptySet(), step.point)
             val place = coordinate(step.point, board.size)
-            ui.message(if (before) "看一手・黑棋剩一口氣" else "白 $place 吃掉 ${step.stones.size} 顆黑棋",
-                if (before) "方框 $place 是圈起棋串最後一口氣。" else "落子佔了最後一口氣，所以黑棋被提走。")
-            ui.actions((if (before) "看白棋吃子" to { seek(1) } else "回到被吃前" to { seek(-1) }),
+            val learner = if (record.playWhite && record.rival != Rival.PAIR) "白" else "黑"
+            val opponent = if (learner == "白") "黑" else "白"
+            ui.message(if (before) "看一手・${learner}棋剩一口氣" else "$opponent $place 吃掉 ${step.stones.size} 顆${learner}棋",
+                if (before) "方框 $place 是圈起棋串最後一口氣。" else "落子佔了最後一口氣，所以${learner}棋被提走。")
+            ui.actions((if (before) "看吃子" to { seek(1) } else "回到被吃前" to { seek(-1) }),
                 "試另一手" to if (step.ply > 0) { -> beginTrial() } else null,
                 "完整覆盤" to { lesson = null; seek(0) }, "返回" to ::closeReview)
             return
@@ -389,7 +464,10 @@ class MainActivity : Activity() {
         val last = board.moves.lastOrNull()?.let { (if (board.turn == 2) "黑" else "白") + " ${coordinate(it, board.size)}" }
         val opening = if (record.handicap == 0) "開局" else "開局 · 讓 ${record.handicap} 子"
         ui.message("覆盤　${last ?: opening}", "可用機身翻頁鍵逐手查看，按右上角返回棋局。")
-        ui.actions("開局" to if (cursor == 0) null else { -> seek(-cursor) },
+        val jump: Pair<String, (() -> Unit)?> = if (cursor == 0)
+            "末手" to if (record.moves.isEmpty()) null else { -> seek(record.moves.size) }
+        else "開局" to { seek(-cursor) }
+        ui.actions(jump,
             "上一手" to if (cursor == 0) null else { -> seek(-1) },
             "下一手" to if (cursor == record.moves.size) null else { -> seek(1) },
             "匯出" to { export(record) })
@@ -408,14 +486,20 @@ class MainActivity : Activity() {
     private fun tryLesson(point: Int) {
         val board = requireNotNull(trial)
         val step = requireNotNull(lesson)
-        if (trialFeedback != null || !board.play(point)) return
-        val threatened = step.stones.count { board.board[it] == 1 }
+        if (trialFeedback != null) return
+        if (!board.play(point)) {
+            ui.message("這裡不能落子", "請換個空點，試著多留一口氣。")
+            return
+        }
+        val attackingColor = board.turn
+        val threatened = step.stones.count { board.board[it] == 3 - attackingColor }
         val originalThreat = board.play(step.point)
-        val taken = threatened - step.stones.count { board.board[it] == 1 }
+        val taken = threatened - step.stones.count { board.board[it] == 3 - attackingColor }
+        val opponent = if (attackingColor == 1) "黑" else "白"
         trialFeedback = when {
-            !originalThreat -> "這次白棋不能下原本的吃子點。"
-            taken == 0 -> "白下原本那一點，但這次沒有吃到這串。"
-            else -> "白下原本那一點，仍吃了 $taken 顆。"
+            !originalThreat -> "這次${opponent}棋不能下原本的吃子點。"
+            taken == 0 -> "${opponent}下原本那一點，但這次沒有吃到這串。"
+            else -> "${opponent}下原本那一點，仍吃了 $taken 顆。"
         }
         drawTrial()
     }
@@ -426,7 +510,9 @@ class MainActivity : Activity() {
         ui.stats(board, null, "${board.moves.size} 手")
         ui.board.render(board, null, emptySet(), trialFeedback == null, step.stones,
             if (trialFeedback == null) -1 else step.point)
-        ui.message("試另一手・黑先", trialFeedback ?: "試著接出去或多留一口氣；不會改原棋譜。")
+        val record = requireNotNull(review)
+        val learner = if (record.playWhite && record.rival != Rival.PAIR) "白" else "黑"
+        ui.message("試另一手・${learner}先", trialFeedback ?: "試著接出去或多留一口氣；不會改原棋譜。")
         ui.actions("重試" to ::beginTrial, "回講解" to {
             trial = null
             seek(step.ply - requireNotNull(replay).moves.size)
@@ -448,10 +534,13 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> 1
             else -> return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !thinking &&
-            !match.computerTurn && puzzle == null && trial == null) {
-            if (review == null) openReview(match.record())
-            seek(direction)
+        if (thinking || match.computerTurn || trial != null) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            if (study.active) study.step(direction)
+            else {
+                if (review == null) openReview(match.record())
+                seek(direction)
+            }
         }
         return true
     }
@@ -495,12 +584,30 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("export", exporting)
+        study.save(outState)
+        review?.let { record ->
+            outState.putString("review", record.encode())
+            outState.putInt("cursor", requireNotNull(replay).moves.size)
+            outState.putBoolean("lesson", lesson != null)
+            trial?.let { board ->
+                outState.putBoolean("trial", true)
+                board.moves.getOrNull(requireNotNull(lesson).ply - 1)?.let { outState.putInt("tried", it) }
+            }
+        }
         super.onSaveInstanceState(outState)
     }
 
     @Deprecated("Android 11 back action")
     override fun onBackPressed() {
-        if (puzzle != null) closePuzzle() else if (review != null) closeReview() else super.onBackPressed()
+        when {
+            study.active -> study.close()
+            trial != null -> {
+                trial = null
+                seek(requireNotNull(lesson).ply - requireNotNull(replay).moves.size)
+            }
+            review != null -> closeReview()
+            else -> super.onBackPressed()
+        }
     }
 
     override fun onDestroy() {
