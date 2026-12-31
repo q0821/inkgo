@@ -312,7 +312,7 @@ class MainActivity : Activity() {
 
     private fun undo() {
         if (!match.canUndo) return
-        if (!players.canUndo(match)) {
+        if (players.remainingUndos(match) == 0) {
             ui.message("這盤的悔棋用完啦，下一手再想想看！", "棋局沒有變動。")
             return
         }
@@ -359,12 +359,13 @@ class MainActivity : Activity() {
         val handicap = if (game.handicap > 0) "黑先擺 ${game.handicap} 子，" else ""
         val help = "$player${handicap}白貼 ${game.komi} 目。虛手＝不落子，連續兩次即結算。"
         ui.message(last + if (thinking) "${match.rival.title} 思考中" else who, help)
+        val undoLabel = players.remainingUndos(match)?.let { "悔棋\n（剩${it}次）" } ?: "悔棋"
         val undoAction = if (match.canUndo) ::undo else null
         if (match.computerTurn && !thinking) {
-            ui.actions("悔棋" to undoAction, "重試" to { update(saved = true) }, "新局" to { newGame() }, primary = 1)
+            ui.actions(undoLabel to undoAction, "重試" to { update(saved = true) }, "新局" to { newGame() }, primary = 1)
             return
         }
-        ui.actions("悔棋" to undoAction,
+        ui.actions(undoLabel to undoAction,
             "虛手" to if (thinking) null else { -> play(-1) },
             "算地" to if (thinking || 1 !in game.board || 2 !in game.board) null else { -> match.count(); update() },
             "新局" to if (thinking) null else { -> newGame() }, primary = if (!thinking && turns == 0) 3 else -1)

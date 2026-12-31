@@ -73,9 +73,10 @@ internal class Players(private val prefs: SharedPreferences) {
             .putInt(key, prefs.getInt(key, 0) + 1)
             .putString("${prefix}current", match.record().encode()).apply()
     }
-    fun canUndo(match: Match): Boolean {
+    fun remainingUndos(match: Match): Int? {
         val limit = limit("undo")
-        return limit < 0 || prefs.getInt("${prefix}undo:${match.started}", 0) < limit
+        if (limit < 0) return null
+        return (limit - prefs.getInt("${prefix}undo:${match.started}", 0)).coerceAtLeast(0)
     }
     fun countUndo(match: Match) {
         val key = "${prefix}undo:${match.started}"

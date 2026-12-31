@@ -81,7 +81,8 @@ class InkLayout(context: Context) : LinearLayout(context) {
 
         init {
             isAllCaps = false
-            fit(if (compact) 16 else 18)
+            fit(if (compact) 16 else 18, flexible = outlined)
+            if (outlined) maxLines = 2
             setPadding(dp(3), 0, dp(3), 0)
             stateListAnimator = null
             setTextColor(keyColors)
