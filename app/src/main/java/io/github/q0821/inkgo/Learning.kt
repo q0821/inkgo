@@ -59,13 +59,28 @@ internal class Players(private val prefs: SharedPreferences) {
     }
 
     fun limit(key: String, id: Long = active) = prefs.getInt("p:$id:limit:$key", -1)
-    fun setLimits(undo: Int, daily: Int) {
-        prefs.edit().putInt("${prefix}limit:undo", undo).putInt("${prefix}limit:daily", daily).apply()
+    fun setLimits(undo: Int, daily: Int, challenges: Int) {
+        prefs.edit().putInt("${prefix}limit:undo", undo).putInt("${prefix}limit:daily", daily)
+            .putInt("${prefix}limit:challenges", challenges).apply()
     }
-    fun dailyFull(id: Long, date: LocalDate): Boolean {
-        val limit = limit("daily", id)
-        return limit >= 0 && prefs.getInt("p:$id:played:$date", 0) >= limit
+    private fun remaining(limit: Int, key: String): Int? =
+        if (limit < 0) null else (limit - prefs.getInt(key, 0)).coerceAtLeast(0)
+
+    fun remainingGames(today: LocalDate, id: Long = active) =
+        remaining(limit("daily", id), "p:$id:played:$today")
+
+    private fun solved(today: LocalDate) = prefs.getStringSet("${prefix}solved:$today", null).orEmpty()
+
+    private fun puzzleId(day: LocalDate?, number: Int) =
+        if (number >= 0) number.toString() else "legacy:${Math.floorMod(requireNotNull(day).toEpochDay(), 30L)}"
+
+    fun remainingChallenges(today: LocalDate): Int? {
+        val limit = limit("challenges")
+        return if (limit < 0) null else (limit - solved(today).size).coerceAtLeast(0)
     }
+
+    fun canPractice(today: LocalDate, day: LocalDate?, number: Int) =
+        remainingChallenges(today) != 0 || puzzleId(day, number) in solved(today)
     fun hasStarted(match: Match) = prefs.contains("${prefix}started:${match.started}")
     fun countGame(match: Match, date: LocalDate) {
         val key = "${prefix}played:$date"
@@ -73,11 +88,7 @@ internal class Players(private val prefs: SharedPreferences) {
             .putInt(key, prefs.getInt(key, 0) + 1)
             .putString("${prefix}current", match.record().encode()).apply()
     }
-    fun remainingUndos(match: Match): Int? {
-        val limit = limit("undo")
-        if (limit < 0) return null
-        return (limit - prefs.getInt("${prefix}undo:${match.started}", 0)).coerceAtLeast(0)
-    }
+    fun remainingUndos(match: Match) = remaining(limit("undo"), "${prefix}undo:${match.started}")
     fun countUndo(match: Match) {
         val key = "${prefix}undo:${match.started}"
         prefs.edit().putInt(key, prefs.getInt(key, 0) + 1)
@@ -94,9 +105,16 @@ internal class Players(private val prefs: SharedPreferences) {
 
     fun progress(date: LocalDate) = prefs.getString("${prefix}puzzle:$date", null)?.let(Attempt::decode)
     fun practice(number: Int) = prefs.getString("${prefix}practice:$number", null)?.let(Attempt::decode)
-    fun save(date: LocalDate?, attempt: Attempt) {
+    // A previously solved puzzle can be answered incorrectly on a retry.
+    fun saveAttempt(date: LocalDate?, attempt: Attempt, correctOn: LocalDate? = null) {
         val key = if (date == null) "practice:${attempt.number}" else "puzzle:$date"
-        prefs.edit().putString(prefix + key, attempt.encode()).apply()
+        val editor = prefs.edit().putString(prefix + key, attempt.encode())
+        if (correctOn != null) {
+            val ids = solved(correctOn)
+            val id = puzzleId(date, attempt.number)
+            if (id !in ids) editor.putStringSet("${prefix}solved:$correctOn", ids + id)
+        }
+        editor.apply()
     }
     fun history(reviewOnly: Boolean): List<Pair<LocalDate?, Attempt>> {
         val daily = "${prefix}puzzle:"

@@ -2,7 +2,10 @@ package io.github.q0821.inkgo
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -46,6 +49,36 @@ class MainActivity : Activity() {
     private val sizes = listOf(9, 13, 19)
     private var brandTaps = 0
     private var lastBrandTap = 0L
+    private var displayedDay = LocalDate.now()
+    private val dateChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = refreshDay()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        registerReceiver(dateChanges, IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        })
+        refreshDay()
+    }
+
+    override fun onStop() {
+        unregisterReceiver(dateChanges)
+        super.onStop()
+    }
+
+    private fun refreshDay() {
+        val today = LocalDate.now()
+        if (today == displayedDay) return
+        displayedDay = today
+        refreshLimits()
+    }
+
+    private fun refreshLimits() {
+        if (study.active) study.draw() else if (review == null) draw()
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -136,6 +169,10 @@ class MainActivity : Activity() {
         }
         val undo = field("每盤最多悔棋幾次（0＝不允許）", "undo")
         val daily = field("每天最多下幾盤（0＝不允許）", "daily")
+        val challenges = field("每天最多解開幾題死活題（0＝不開新題）", "challenges")
+        form.addView(TextView(this).apply {
+            text = "今日一題和分級練習共用額度。答錯不算，同一天解開同一題只算一題。"
+        })
         val dialog = AlertDialog.Builder(this).setTitle("玩家限制 · ${players.name}")
             .setView(ScrollView(this).apply { addView(form) })
             .setPositiveButton("儲存", null).setNegativeButton("取消", null).show()
@@ -149,9 +186,10 @@ class MainActivity : Activity() {
             }
             val undoLimit = value(undo) ?: return@setOnClickListener
             val dailyLimit = value(daily) ?: return@setOnClickListener
-            players.setLimits(undoLimit, dailyLimit)
+            val challengeLimit = value(challenges) ?: return@setOnClickListener
+            players.setLimits(undoLimit, dailyLimit, challengeLimit)
             dialog.dismiss()
-            if (review == null && !study.active) draw()
+            refreshLimits()
         }
     }
 
@@ -219,7 +257,12 @@ class MainActivity : Activity() {
             }
             val detail = rivals[difficulty.selectedItemPosition].detail
             val archive = if (previous?.moves?.isNotEmpty() == true) "\n原局會保留在這位玩家的棋譜。" else ""
-            summary.text = "$detail\n$opening$archive"
+            val quota = when (val remaining = players.remainingGames(LocalDate.now(), profiles[selected].first)) {
+                null -> ""
+                0 -> "今天的新局額度用完囉。\n"
+                else -> "今天還能開 $remaining 盤新局。\n"
+            }
+            summary.text = "$quota$detail\n$opening$archive"
         }
         player.setSelection(selected)
         defaults(requestedSize)
@@ -241,7 +284,7 @@ class MainActivity : Activity() {
             .setPositiveButton("開始新局", null).setNegativeButton("取消", null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val id = profiles[player.selectedItemPosition].first
-            if (players.dailyFull(id, LocalDate.now())) {
+            if (players.remainingGames(LocalDate.now(), id) == 0) {
                 summary.text = DAILY_LIMIT_MESSAGE
                 summary.post { summary.requestRectangleOnScreen(android.graphics.Rect(0, 0, summary.width, summary.height)) }
                 return@setOnClickListener
@@ -262,8 +305,8 @@ class MainActivity : Activity() {
         if (thinking || review != null) return
         val date = LocalDate.now()
         val first = !match.hasHumanTurn && !players.hasStarted(match)
-        if (first && players.dailyFull(players.active, date)) {
-            ui.message(DAILY_LIMIT_MESSAGE, "還可以覆盤，或試試每日死活。")
+        if (first && players.remainingGames(date) == 0) {
+            ui.message(DAILY_LIMIT_MESSAGE, "可以到棋譜看看之前下過的棋。")
             return
         }
         if (!match.play(point)) {
@@ -328,7 +371,10 @@ class MainActivity : Activity() {
         val score = if (stage == Stage.PLAY) null else game.score(match.dead)
         val turns = game.moves.size
         ui.header(game.size, match.rival, review = false)
+        val today = LocalDate.now()
         ui.learning(players.name, !thinking)
+        ui.challengeQuota(players.remainingChallenges(today))
+        val newLabel = players.remainingGames(today)?.let { "新局\n今日剩${it}盤" } ?: "新局"
         ui.rivalMenu.isEnabled = !thinking && stage == Stage.PLAY
         ui.sizeMenu.isEnabled = !thinking
         ui.library.isEnabled = !thinking && !match.computerTurn
@@ -342,7 +388,7 @@ class MainActivity : Activity() {
                 val hasLesson = game.captures[if (match.playWhite && match.rival != Rival.PAIR) 1 else 2] > 0
                 val recount = "重新算地" to { match.count(); update() }
                 val replay = "覆盤" to { openReview(record) }
-                val start = "新局" to { newGame() }
+                val start = newLabel to { newGame() }
                 if (hasLesson) {
                     ui.actions(recount, replay, "看一手" to { openReview(record, CaptureLesson.from(record)) }, start, primary = 2)
                 } else ui.actions(recount, replay, start, primary = 1)
@@ -362,13 +408,13 @@ class MainActivity : Activity() {
         val undoLabel = players.remainingUndos(match)?.let { "悔棋\n（剩${it}次）" } ?: "悔棋"
         val undoAction = if (match.canUndo) ::undo else null
         if (match.computerTurn && !thinking) {
-            ui.actions(undoLabel to undoAction, "重試" to { update(saved = true) }, "新局" to { newGame() }, primary = 1)
+            ui.actions(undoLabel to undoAction, "重試" to { update(saved = true) }, newLabel to { newGame() }, primary = 1)
             return
         }
         ui.actions(undoLabel to undoAction,
             "虛手" to if (thinking) null else { -> play(-1) },
             "算地" to if (thinking || 1 !in game.board || 2 !in game.board) null else { -> match.count(); update() },
-            "新局" to if (thinking) null else { -> newGame() }, primary = if (!thinking && turns == 0) 3 else -1)
+            newLabel to if (thinking) null else { -> newGame() }, primary = if (!thinking && turns == 0) 3 else -1)
     }
 
     private fun selectPlayer() {

@@ -154,7 +154,7 @@ class InkLayout(context: Context) : LinearLayout(context) {
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
     val daily: Button = Key(false).apply {
-        text = "每日死活"
+        fit(if (compact) 16 else 18, flexible = true)
         symbol(R.drawable.pick, true)
     }
     private val prompt = label(20, true, flexible = true).apply {
@@ -294,6 +294,10 @@ class InkLayout(context: Context) : LinearLayout(context) {
         daily.visibility = players.visibility
         prompt.visibility = if (question == null) GONE else VISIBLE
         prompt.showText(question.orEmpty())
+    }
+
+    internal fun challengeQuota(remaining: Int?) {
+        daily.showText(if (remaining == null) "每日死活" else "每日死活（剩${remaining}題）")
     }
 
     fun stats(game: Game, score: Score?, step: String) {
